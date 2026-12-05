@@ -448,7 +448,7 @@ Accept a **Company Code**, **Username**, and password. The system resolves the (
 - Identifier resolution must happen **before** password verification, because lockout policy and MFA policy are evaluated per identity.
 
 **Actors without a corporate (Bank Administrator):**
-A Bank Administrator is not owned by any corporate, and logs in via a separate endpoint, `POST /api/v1/auth/admin/login` (§11.1), which has no `company_code` field at all — it is no longer the same field with an "omit or not" choice on one shared endpoint. This endpoint is routed only by the internal API Gateway, which is reachable only from the bank's internal network (VPN); the public API Gateway does not route `/api/v1/auth/admin/*`, and the Authentication Service only accepts this endpoint from the internal gateway's SPIFFE ID (Istio `AuthorizationPolicy`, FRD FR-LOGIN-001a). As a result, corporate users cannot reach the bank admin realm — not because they "leave `company_code` empty", but because they physically cannot reach this endpoint. Omitting `company_code` on `POST /api/v1/auth/login` (corporate) is still `ERR-REQUEST-003` (see §13.0).
+A Bank Administrator is not owned by any corporate and logs in via a separate endpoint, `POST /api/v1/auth/admin/login` (§11.1), which has no `company_code` field. This endpoint is reachable only from the bank's internal network, so corporate users cannot reach it. Network restriction and caller verification details are in §11.1. Omitting `company_code` on `POST /api/v1/auth/login` (corporate) is still `ERR-REQUEST-003` (see §13.0).
 
 **Corporate enumeration prevention:**
 An unknown `company_code` must produce a response, status code, and timing profile identical to a wrong password (see FR-LOGIN-003). The system must not reveal whether a corporate is registered.
@@ -1015,7 +1015,7 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 }
 ```
 
-There is no `company_code` field — a Bank Administrator is not owned by any corporate, and resolution is always in the internal bank realm (no longer determined by whether the field is present, but because this endpoint exists specifically for that).
+There is no `company_code` field. A Bank Administrator is not owned by any corporate, and resolution always happens in the internal bank realm because this endpoint is dedicated to it.
 
 **Response 200 — MFA not required / required:** same shape as `/auth/login` above.
 **Response 200 (code: ERR-LOGIN-001):** Generic invalid credentials error.

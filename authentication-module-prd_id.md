@@ -447,7 +447,7 @@ Menerima **Company Code**, **Username**, dan kata sandi. Sistem me-resolve pasan
 - Resolusi pengenal wajib terjadi **sebelum** verifikasi kata sandi, karena kebijakan lockout dan kebijakan MFA dievaluasi per identitas.
 
 **Aktor tanpa korporasi (Bank Administrator):**
-Bank Administrator tidak dimiliki oleh korporasi mana pun, dan login lewat endpoint terpisah, `POST /api/v1/auth/admin/login` (§11.1), yang memang tidak memiliki field `company_code` sama sekali — bukan lagi field yang sama dengan pilihan "dihilangkan atau tidak" pada satu endpoint bersama. Endpoint ini hanya dirutekan oleh API Gateway internal yang hanya dapat dijangkau dari jaringan internal bank (VPN); API Gateway publik tidak merutekan `/api/v1/auth/admin/*`, dan Auth Service hanya menerima endpoint ini dari SPIFFE ID gateway internal (Istio `AuthorizationPolicy`, FRD FR-LOGIN-001a). Dengan begitu pengguna korporasi tidak dapat menjangkau realm bank admin — bukan karena mereka "mengosongkan `company_code`", tapi karena mereka secara fisik tidak bisa mencapai endpoint ini. Menghilangkan `company_code` pada `POST /api/v1/auth/login` (korporasi) tetap `ERR-REQUEST-003` (lihat §13.0).
+Bank Administrator tidak dimiliki oleh korporasi mana pun dan login lewat endpoint terpisah, `POST /api/v1/auth/admin/login` (§11.1), yang tidak memiliki field `company_code`. Endpoint ini hanya dapat dijangkau dari jaringan internal bank, sehingga pengguna korporasi tidak dapat mencapainya. Detail pembatasan jaringan dan verifikasi caller ada di §11.1. Menghilangkan `company_code` pada `POST /api/v1/auth/login` (korporasi) tetap `ERR-REQUEST-003` (lihat §13.0).
 
 **Pencegahan enumerasi korporasi:**
 `company_code` yang tidak dikenal harus menghasilkan respons, kode status, dan profil waktu yang identik dengan kata sandi salah (lihat FR-LOGIN-003). Sistem tidak boleh mengungkapkan apakah suatu korporasi terdaftar.
@@ -1014,7 +1014,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 }
 ```
 
-Tidak ada field `company_code` — Bank Administrator tidak dimiliki korporasi mana pun, resolusi selalu di realm internal bank (bukan lagi dari ada/tidaknya field, tapi karena endpoint ini memang khusus itu).
+Tidak ada field `company_code`. Bank Administrator tidak dimiliki korporasi mana pun, dan resolusi selalu terjadi di realm internal bank karena endpoint ini memang khusus untuk itu.
 
 **Response 200 — MFA tidak diperlukan / diperlukan:** sama seperti `/auth/login` di atas.
 **Response 200 (code: ERR-LOGIN-001):** Galat generik kredensial tidak valid.
