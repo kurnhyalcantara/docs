@@ -462,11 +462,14 @@ Karena email bersifat unik secara global, alur berbasis email pada Fase 2 boleh 
 - Mengembalikan pesan galat generik yang tidak membedakan antara "korporasi tidak dikenal", "pengguna tidak ditemukan", dan "kata sandi salah"
 - Menerapkan kebijakan lockout yang dapat dikonfigurasi setelah N kegagalan berturut-turut dalam jendela waktu (default: 5 kegagalan dalam 15 menit)
 - Memancarkan domain event `LoginFailed`
+- Status terkunci tidak diungkapkan kepada pemanggil yang belum membuktikan kepemilikan kata sandi: kata sandi salah selalu menghasilkan `ERR-LOGIN-001`, baik akun terkunci maupun tidak (lihat FR-LOGIN-004)
 
 **FR-LOGIN-004: Penguncian Akun**
 Dua mode penguncian:
 - **Temporary Lockout:** Terkunci selama durasi yang dikonfigurasi (default: 30 menit), lalu otomatis terbuka
 - **Permanent Lockout:** Terkunci tanpa batas waktu; memerlukan administrator untuk membukanya
+
+**Pemberitahuan ke client:** Status terkunci hanya diungkapkan setelah kata sandi diverifikasi benar. Saat itu sistem mengembalikan `ERR-LOGIN-003` beserta `lockout_type` dan, untuk Temporary Lockout, `locked_until` (§11.1). Selama akun terkunci, percobaan dengan kata sandi salah tetap mendapat `ERR-LOGIN-001` (identik dengan kata sandi salah pada akun tidak terkunci) dan **tidak** menaikkan `failed_attempt_count` maupun memicu lockout baru. Hal ini mencegah penyerang yang tidak memiliki kata sandi benar menyimpulkan bahwa suatu akun ada dan sedang terkunci. Pemilik akun yang sah diberi tahu melalui notifikasi saat lockout terjadi (event `AccountLocked`), bukan melalui respons login.
 
 Kebijakan eskalasi (dapat dikonfigurasi): Lockout pertama → Temporary (30 menit); Kedua → Temporary (2 jam); Ketiga → Permanent.
 
@@ -992,7 +995,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 
 **Response 200 (code: ERR-REQUEST-003):** `company_code` tidak ada, atau format pengenal tidak valid.
 **Response 200 (code: ERR-LOGIN-001):** Galat generik kredensial tidak valid — dikembalikan secara identik untuk company code tidak dikenal, username tidak dikenal, dan kata sandi salah.
-**Response 200 (code: ERR-LOGIN-003):** Akun terkunci (menyertakan `locked_until`).
+**Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` (null untuk `PERMANENT`). Kata sandi salah pada akun terkunci tetap `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit (menyertakan `retry_after`).
 
 **Verifikasi caller (mesh):** Endpoint ini hanya menerima request dari BFF Corporate Portal — ditegakkan Istio `AuthorizationPolicy` berdasar SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), bukan dari isi body. Request dari peer lain ditolak mesh sebelum mencapai Auth Service. Identitas peer yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FRD FR-LOGIN-001a.
@@ -1018,7 +1021,7 @@ Tidak ada field `company_code`. Bank Administrator tidak dimiliki korporasi mana
 
 **Response 200 — MFA tidak diperlukan / diperlukan:** sama seperti `/auth/login` di atas.
 **Response 200 (code: ERR-LOGIN-001):** Galat generik kredensial tidak valid.
-**Response 200 (code: ERR-LOGIN-003):** Akun terkunci.
+**Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit.
 
 **Catatan MFA:** Untuk identity Bank Administrator, MFA selalu wajib (BR-003) — baik karena identity itu sendiri berstatus Bank Administrator di Identity Context, maupun karena request masuk lewat endpoint ini. Keduanya sengaja redundan (defense-in-depth, FRD BR-013), bukan salah satunya dianggap cukup sendirian.
@@ -1924,8 +1927,8 @@ sequenceDiagram
         ID-->>AS: NOT_FOUND
         AS->>AS: Jalankan verifikasi hash tiruan (waktu respons konstan)
         AS->>KB: Publikasikan LoginFailed (outbox, identity_id null)
-        AS-->>AP: 200 (ERR-LOGIN-002)
-        AP-->>U: 200 (ERR-LOGIN-002)
+        AS-->>AP: 200 (ERR-LOGIN-001)
+        AP-->>U: 200 (ERR-LOGIN-001)
     else Ter-resolve
         ID-->>AS: identity_id
     end
@@ -1933,10 +1936,15 @@ sequenceDiagram
     CR-->>AS: Catatan credential
     AS->>AS: Verifikasi hash kata sandi (Argon2id)
     alt Kata sandi tidak valid
-        AS->>CR: Naikkan failed_attempt_count
+        opt Akun tidak sedang terkunci
+            AS->>CR: Naikkan failed_attempt_count
+        end
         AS->>KB: Publikasikan LoginFailed (outbox)
         AS-->>AP: 200 (ERR-LOGIN-001)
         AP-->>U: 200 (ERR-LOGIN-001)
+    else Kata sandi valid tetapi akun terkunci
+        AS-->>AP: 200 (ERR-LOGIN-003, lockout_type, locked_until)
+        AP-->>U: 200 (ERR-LOGIN-003)
     else Kata sandi valid
         AS->>AS: Evaluasi sidik jari perangkat
         AS->>SD: Buat AuthenticationSession

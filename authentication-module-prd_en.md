@@ -463,11 +463,14 @@ Because email is globally unique, the Phase 2 email-based flow may omit `company
 - Return a generic error message that does not distinguish between "unknown corporate", "user not found", and "wrong password"
 - Apply configurable lockout policy after N consecutive failures within a time window (default: 5 failures in 15 minutes)
 - Emit `LoginFailed` domain event
+- Do not disclose the locked status to a caller who has not proven knowledge of the password: a wrong password always yields `ERR-LOGIN-001`, whether or not the account is locked (see FR-LOGIN-004)
 
 **FR-LOGIN-004: Account Lockout**
 Two lockout modes:
 - **Temporary Lockout:** Locked for configurable duration (default: 30 minutes), then auto-unlocked
 - **Permanent Lockout:** Locked indefinitely; requires administrator to unlock
+
+**Client notification:** The locked status is disclosed only after the password has been verified as correct. At that point the system returns `ERR-LOGIN-003` with `lockout_type` and, for a Temporary Lockout, `locked_until` (§11.1). While the account is locked, attempts with a wrong password still receive `ERR-LOGIN-001` (identical to a wrong password on an unlocked account) and do **not** increment `failed_attempt_count` or trigger a new lockout. This prevents an attacker without the correct password from inferring that an account exists and is locked. The legitimate account owner is informed by a notification when the lockout occurs (`AccountLocked` event), not through the login response.
 
 Escalation policy (configurable): First lockout → Temporary (30 min); Second → Temporary (2 hours); Third → Permanent.
 
@@ -993,7 +996,7 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 
 **Response 200 (code: ERR-REQUEST-003):** `company_code` missing, or identifier format invalid.
 **Response 200 (code: ERR-LOGIN-001):** Generic invalid credentials error — returned identically for an unknown company code, an unknown username, and a wrong password.
-**Response 200 (code: ERR-LOGIN-003):** Account locked (includes `locked_until`).
+**Response 200 (code: ERR-LOGIN-003):** Account locked. Returned only after the password has been verified as correct; includes `lockout_type` and `locked_until` (null for `PERMANENT`). A wrong password on a locked account is still `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Rate limited (includes `retry_after`).
 
 **Caller verification (mesh):** This endpoint only accepts requests from the Corporate Portal BFF — enforced by an Istio `AuthorizationPolicy` keyed on SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), not on anything in the body. Requests from any other peer are rejected by the mesh before reaching the Authentication Service. This verified peer identity is what the server uses for concurrent session policy and the JWT `aud` claim — see FRD FR-LOGIN-001a.
@@ -1019,7 +1022,7 @@ There is no `company_code` field. A Bank Administrator is not owned by any corpo
 
 **Response 200 — MFA not required / required:** same shape as `/auth/login` above.
 **Response 200 (code: ERR-LOGIN-001):** Generic invalid credentials error.
-**Response 200 (code: ERR-LOGIN-003):** Account locked.
+**Response 200 (code: ERR-LOGIN-003):** Account locked. Returned only after the password has been verified as correct; includes `lockout_type` and `locked_until`.
 **Response 429 (code: ERR-RATE-001):** Rate limited.
 
 **Note on MFA:** For a Bank Administrator identity, MFA is always mandatory (BR-003) — both because the identity itself is flagged as a Bank Administrator in the Identity Context, and because the request arrived via this endpoint. Both conditions are deliberately redundant (defense-in-depth, FRD BR-013), not relied on individually.
@@ -1924,8 +1927,8 @@ sequenceDiagram
         ID-->>AS: NOT_FOUND
         AS->>AS: Run dummy hash verification (constant response time)
         AS->>KB: Publish LoginFailed (outbox, identity_id null)
-        AS-->>AP: 200 (ERR-LOGIN-002)
-        AP-->>U: 200 (ERR-LOGIN-002)
+        AS-->>AP: 200 (ERR-LOGIN-001)
+        AP-->>U: 200 (ERR-LOGIN-001)
     else Resolved
         ID-->>AS: identity_id
     end
@@ -1933,10 +1936,15 @@ sequenceDiagram
     CR-->>AS: Credential record
     AS->>AS: Verify password hash (Argon2id)
     alt Password invalid
-        AS->>CR: Increment failed_attempt_count
+        opt Account not currently locked
+            AS->>CR: Increment failed_attempt_count
+        end
         AS->>KB: Publish LoginFailed (outbox)
         AS-->>AP: 200 (ERR-LOGIN-001)
         AP-->>U: 200 (ERR-LOGIN-001)
+    else Password valid but account locked
+        AS-->>AP: 200 (ERR-LOGIN-003, lockout_type, locked_until)
+        AP-->>U: 200 (ERR-LOGIN-003)
     else Password valid
         AS->>AS: Evaluate device fingerprint
         AS->>SD: Create AuthenticationSession
