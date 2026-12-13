@@ -781,19 +781,19 @@ Mempublikasikan kunci publik penandatanganan di `/.well-known/jwks.json` (RFC 75
 # 10. Arsitektur
 
 ## 10.1 Gaya Arsitektur
-Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice yang dapat di-deploy secara independen.
+Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice yang dapat di-deploy secara independen. Kode dikelompokkan per tanggung jawab, bukan per fitur: `domain`, `usecase`, `repository` (port dan adapter outbound), `validator`, dan `delivery` (sisi inbound; gRPC dan REST).
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
 │                    Authentication Service                          │
 │                                                                    │
 │  ┌──────────────┐    ┌────────────────────────────────────────┐   │
-│  │   Primary    │    │              Application               │   │
-│  │  Adapters    │───▶│               Layer                    │   │
-│  │  (Inbound)   │    │   (Use Cases / Application Services)   │   │
+│  │   Delivery   │    │                Usecase                 │   │
+│  │  (Inbound)   │───▶│               Layer                    │   │
+│  │              │    │   (Use Cases / Application Services)   │   │
 │  │              │    └────────────────┬───────────────────────┘   │
 │  │ - REST API   │                     │                            │
-│  │   (utama)    │                     │                            │
+│  │   (gateway)  │                     │                            │
 │  │ - gRPC (antar│    ┌────────────────▼───────────────────────┐   │
 │  │   service &  │    │                                        │   │
 │  │   streaming) │    │                                        │   │
@@ -802,9 +802,8 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice y
 │  └──────────────┘    │   (Aggregates, Domain Services,        │   │
 │                      │    Repositories [Ports], Events)       │   │
 │  ┌──────────────┐    └────────────────┬───────────────────────┘   │
-│  │  Secondary   │                     │                            │
-│  │  Adapters    │◀───────────────────┘                            │
-│  │  (Outbound)  │                                                  │
+│  │  Repository  │                     │                            │
+│  │  (Outbound)  │◀───────────────────┘                            │
 │  │              │                                                  │
 │  │ - PostgreSQL │                                                  │
 │  │ - Redis      │                                                  │
@@ -820,11 +819,13 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice y
 
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
-| Runtime | Go 1.22+ | Performa tinggi, penggunaan memori rendah, deployment sebagai binary statis tunggal |
-| Framework | stdlib / chi | Overhead minimal, kontrol eksplisit atas middleware dan routing |
+| Runtime | Go 1.26+ | Performa tinggi, penggunaan memori rendah, deployment sebagai binary statis tunggal |
+| Framework | grpc-gateway v2 (`grpc-ecosystem/grpc-gateway`) | REST diturunkan dari kontrak `.proto` (anotasi `google.api.http`); satu implementasi handler melayani REST dan gRPC |
 | Protokol API (utama) | REST/JSON over HTTPS | Seluruh interaksi unary (request–response); paling mudah dikonsumsi BFF, aplikasi mobile, dan API gateway |
 | Protokol API (sekunder) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary antar service backend (bukan BFF) dan kebutuhan streaming (server, client, bidirectional); lihat §10.5 |
 | Tooling Kontrak gRPC | Buf (`buf lint`, `buf breaking`) | Linting dan deteksi breaking change pada kontrak `.proto` |
+| Repositori Kontrak | `probopass` (`github.com/kurnhyalcantara/probopass`) | Kontrak `.proto` terpusat dan stub Go hasil generate; sumber kebenaran untuk REST dan gRPC |
+| Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC dan gateway, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, dan katalog error `errcatalog` |
 | Basis Data | PostgreSQL 16 | Kepatuhan ACID, ekstensi enkripsi yang kuat |
 | Cache / Sesi | Redis 7 (Cluster) | Validasi token dan daftar pencabutan berlatensi rendah |
 | Message Broker | Apache Kafka | Pengiriman domain event yang durabel dan terurut |
@@ -846,9 +847,16 @@ Seluruh pod bersifat stateless. State dieksternalisasi:
 
 1. Domain event ditulis ke tabel `outbox` dalam transaksi basis data yang sama dengan perubahan state aggregate
 2. Proses relay latar belakang membaca outbox dan mempublikasikan ke Kafka
-3. Setelah acknowledgment Kafka berhasil, entri outbox ditandai `PUBLISHED`
+3. Setelah Kafka meng-acknowledge seluruh batch, kolom `sent_at` pada baris tersebut diisi
 
-Hal ini menjamin pengiriman at-least-once tanpa transaksi terdistribusi.
+Hal ini menjamin pengiriman at-least-once tanpa transaksi terdistribusi. Karena event yang sama dapat terkirim lebih dari sekali, consumer wajib idempoten, misalnya dengan mengabaikan `event_id` yang sudah pernah diproses. Implementasinya memakai `kingler/pkg/platform/outbox` (penulisan event dalam transaksi yang sama dan relay ke Kafka) dan `kingler/pkg/platform/inbox` (tabel `processed_events` untuk de-duplikasi consumer berdasarkan `event_id`).
+
+Perilaku relay mengikuti `kingler`:
+
+- Hanya satu relay yang aktif per database (leader election lewat advisory lock PostgreSQL); replika lain siaga.
+- Event dipublikasikan per batch, berurutan menurut `id`. Kafka record key diisi `identity_id` agar urutan per identitas terjaga; bila `identity_id` null, key dikosongkan.
+- Bila publikasi gagal, seluruh batch tetap belum terkirim dan dicoba ulang dengan backoff. Tidak ada dead-letter, sehingga satu event yang terus gagal menahan event sesudahnya. Alert wajib dipasang pada metrik `outbox.oldest_unsent_age`; kegagalan juga dicatat di log dan metrik `outbox.publish_errors`.
+- Baris yang sudah terkirim dihapus setelah 72 jam. Tabel outbox bukan arsip audit; retensi audit ada di topik Kafka.
 
 ## 10.5 Strategi Transport API: REST sebagai Default, gRPC untuk Antar Service dan Streaming
 
@@ -858,7 +866,7 @@ Modul Autentikasi **tidak lagi menganut pendekatan gRPC-first**. Pemilihan trans
 
 | Pola Komunikasi | Transport | Keterangan |
 |---|---|---|
-| Unary — dipanggil BFF, aplikasi mobile, atau melalui API Gateway | **REST/JSON** | Default untuk seluruh kapabilitas. Seluruh endpoint di §11 termasuk kategori ini. BFF **tidak boleh** memakai gRPC unary. |
+| Unary — dipanggil BFF, aplikasi mobile, atau melalui API Gateway | **REST/JSON** | Default untuk seluruh kapabilitas. Seluruh endpoint di §11 termasuk kategori ini. BFF hanya mengakses port REST dan **tidak boleh** memakai gRPC unary. |
 | Unary — komunikasi antar service backend (service-to-service) | REST/JSON atau gRPC | gRPC unary diperbolehkan **hanya** bila pemanggilnya adalah service backend lain di dalam mesh (mis. Fraud Context, Corporate Context, service domain lain), bukan BFF. |
 | Server streaming (satu request → banyak response) | gRPC | Server mendorong rangkaian pesan ke client melalui satu stream. |
 | Client streaming (banyak request → satu response) | gRPC | Client mengirim rangkaian pesan, server membalas satu ringkasan. |
@@ -866,32 +874,37 @@ Modul Autentikasi **tidak lagi menganut pendekatan gRPC-first**. Pemilihan trans
 
 **Aturan keputusan:**
 1. Kebutuhan yang dikonsumsi BFF Corporate Portal, Bank Administration Portal (langsung dari peramban via API Gateway internal), aplikasi mobile, atau lalu lintas dari API Gateway dan dapat dipenuhi dengan satu request dan satu response **wajib** diekspos sebagai REST.
-2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain boleh diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; kedua adapter memanggil use case yang sama.
+2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain boleh diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; keduanya dilayani oleh use case yang sama.
 3. gRPC streaming dipakai bila kebutuhan secara inheren memerlukan salah satu dari tiga pola streaming di atas, siapa pun konsumennya (selama berada di dalam mesh). Polling REST berinterval pendek yang membebani sistem merupakan sinyal bahwa kebutuhan tersebut sebaiknya dipindah ke server streaming.
 
-### 10.5.2 Delivery Package gRPC
+### 10.5.2 Delivery gRPC dan REST (grpc-gateway)
 
-Meskipun REST menjadi transport utama, modul ini **tetap menyediakan package gRPC** sebagai bagian dari delivery, sehingga kebutuhan unary antar service maupun streaming dapat ditambahkan tanpa merombak arsitektur:
+REST dan gRPC dilayani oleh satu lapisan `delivery`. Kontrak `.proto` di repository `probopass` adalah sumber kebenaran untuk keduanya: setiap RPC unary yang perlu diakses lewat REST diberi anotasi `google.api.http`, dan grpc-gateway menerjemahkan request REST menjadi pemanggilan gRPC lewat koneksi loopback ke server gRPC yang sama. Dengan begitu satu implementasi handler melayani kedua transport, dan interceptor (pemetaan error, logging, autentikasi) berlaku sama untuk keduanya. Kontrak tidak disimpan di repository service: `.proto` dan stub Go hasil generate berada di `probopass`. Dokumen OpenAPI, bila dibutuhkan konsumen, dihasilkan dari kontrak yang sama.
 
 ```
 auth-service/
-├── api/
-│   ├── openapi/               # Kontrak REST (OpenAPI 3.1) — sumber kebenaran untuk unary
-│   └── proto/auth/v1/         # Kontrak gRPC (.proto) — unary antar service + streaming
-├── gen/go/auth/v1/            # Stub hasil generate (protoc-gen-go, protoc-gen-go-grpc)
+├── cmd/server/                # entrypoint (serve, migrate)
+├── container/                 # composition root: wiring manual
 └── internal/
-    ├── adapter/inbound/rest/  # Primary adapter REST (chi)
-    ├── adapter/inbound/grpc/  # Primary adapter gRPC (grpc-go): server, interceptor, mapper
-    └── application/           # Use case — dipakai bersama oleh kedua adapter
+    ├── domain/                # entity, invarian, error domain (murni)
+    ├── usecase/               # use case — dipakai oleh kedua transport
+    ├── repository/            # port + adapter outbound (PostgreSQL, Redis, Kafka, Vault, Identity client, katalog error)
+    ├── validator/             # validasi input → error berkode bisnis
+    └── delivery/
+        ├── grpc/              # implementasi server gRPC dari interface hasil generate
+        ├── rest/              # registrasi grpc-gateway + kebijakan error REST
+        ├── dto/               # struktur input + aturan validasi
+        └── mapper/            # pemetaan Protobuf ↔ input/hasil use case
 ```
 
-Ketentuan package gRPC:
-1. **Adapter tipis** — adapter gRPC hanya memetakan pesan Protobuf ke command/query application layer, sama seperti adapter REST. Tidak ada logika bisnis di adapter; keduanya memanggil use case yang sama.
-2. **Kontrak terversi** — package Protobuf memakai penamaan `auth.v1`; perubahan yang tidak kompatibel wajib dirilis di package versi baru (`auth.v2`). `buf breaking` dijalankan di CI.
-3. **Pemisahan service unary dan streaming** — RPC unary antar service ditempatkan pada `service` Protobuf tersendiri (mis. `auth.v1.InternalAuthService`), terpisah dari `service` streaming. Pemisahan ini memudahkan penegakan otorisasi per kelompok pemanggil (lihat §10.5.4).
-4. **Unary gRPC tertutup untuk BFF** — RPC unary hanya boleh dipanggil oleh SPIFFE ID service backend yang terdaftar dalam allowlist. SPIFFE ID BFF ditolak untuk seluruh RPC unary melalui `AuthorizationPolicy` Istio, dan diperiksa ulang oleh interceptor gRPC (defense in depth).
-5. **Server gRPC dapat dinonaktifkan** — listener gRPC berjalan pada port terpisah dan diaktifkan lewat konfigurasi (`GRPC_ENABLED`). Selama belum ada RPC yang terdaftar, listener tidak dijalankan.
-6. **Stub client dipublikasikan** — stub Go hasil generate dipublikasikan sebagai Go module internal agar service konsumen (service backend, API gateway, dan BFF khusus untuk RPC streaming) tidak perlu men-generate ulang.
+Ketentuan delivery:
+1. **Delivery tipis** — `delivery/grpc` hanya memetakan pesan Protobuf ke input use case (lewat `validator` dan `mapper`) dan hasilnya kembali ke pesan Protobuf. Tidak ada logika bisnis di delivery. `delivery/rest` tidak memiliki handler sendiri: REST adalah gRPC yang diterjemahkan grpc-gateway.
+2. **Kontrak terversi** — package Protobuf memakai penamaan `probopass.auth.v1`; perubahan yang tidak kompatibel wajib dirilis di package versi baru (`probopass.auth.v2`). `buf breaking` dijalankan di CI.
+3. **Pemisahan service unary dan streaming** — RPC unary antar service ditempatkan pada `service` Protobuf tersendiri (mis. `probopass.auth.v1.InternalAuthService`), terpisah dari `service` streaming. RPC pada `InternalAuthService` tidak diberi anotasi HTTP sehingga tidak pernah terekspos sebagai REST. Pemisahan ini memudahkan penegakan otorisasi per kelompok pemanggil (lihat §10.5.4).
+4. **BFF hanya lewat REST** — BFF mengakses fungsionalitas unary hanya melalui port REST. RPC unary pada port gRPC hanya boleh dipanggil oleh SPIFFE ID service backend yang terdaftar dalam allowlist; SPIFFE ID BFF ditolak pada port gRPC melalui `AuthorizationPolicy` Istio yang ditetapkan per port, dan diperiksa ulang oleh interceptor gRPC (defense in depth).
+5. **Server gRPC selalu aktif** — REST dilayani grpc-gateway yang memanggil server gRPC lewat koneksi loopback, sehingga server gRPC tidak dapat dinonaktifkan. Port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port. Handler REST wajib didaftarkan lewat koneksi gRPC, bukan memanggil server secara in-process, karena jalur in-process melewati interceptor (termasuk pemetaan error).
+6. **Stub client dipublikasikan** — stub Go hasil generate dipublikasikan lewat module `probopass` agar service konsumen (service backend, API gateway, dan BFF khusus untuk RPC streaming) tidak perlu men-generate ulang.
+7. **Kontrak respons seragam** — setiap message response pada RPC yang diekspos REST memuat field `code` dan `code_client`; handler mengisi `"00"` pada keberhasilan. Seluruh field skalar pada kontrak bertipe `string` (lihat §11).
 
 ### 10.5.3 Kandidat RPC gRPC (Ilustratif)
 
@@ -911,7 +924,7 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 
 - **Hanya internal mesh** — endpoint gRPC tidak diekspos ke internet maupun aplikasi mobile. Identitas pemanggil dibuktikan lewat mTLS peer identity (SPIFFE ID) Istio dan ditegakkan `AuthorizationPolicy`, sama seperti endpoint login BFF di §11.1.
 - **Otorisasi per kelompok pemanggil** — `service` unary antar service hanya mengizinkan SPIFFE ID service backend dalam allowlist; SPIFFE ID BFF ditolak. `service` streaming mengizinkan konsumen yang tercantum pada §10.5.3, termasuk BFF.
-- **Paritas kode galat** — galat dipetakan ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.), dengan `code`, `code_client`, dan `trace_id` yang sama seperti REST dibawa di `google.rpc.ErrorInfo` (field `metadata`). Katalog error tetap mengacu FRD §13.
+- **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog error berdasarkan `code` (lihat §11 Katalog Pesan Galat). `trace_id` pada REST berasal dari trace OpenTelemetry aktif (atau header `X-Request-Id`); pemanggil gRPC memperoleh konteks trace lewat propagasi OpenTelemetry standar. Katalog error tetap mengacu FRD §13.
 - **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi rolling deployment maupun menghabiskan resource pod.
 - **Observabilitas** — interceptor OpenTelemetry dipasang untuk seluruh RPC; metrik per stream (durasi, jumlah pesan, alasan penutupan) dicatat terpisah dari metrik REST.
 
@@ -919,7 +932,7 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 
 # 11. Desain REST API
 
-REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code` dan `code_client` di level atas; saat sukses keduanya bernilai `"00"`. Lihat FRD §13 untuk katalog error lengkap dan §13.9 untuk katalog `code_client` (draf).
+REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code` dan `code_client` di level atas; saat sukses keduanya bernilai `"00"`. Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli. Seluruh field skalar pada request dan response bertipe string: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string. Lihat FRD §13 untuk katalog error lengkap dan §13.9 untuk katalog `code_client` (draf).
 
 ## Respons Galat Standar
 
@@ -927,7 +940,7 @@ Contoh untuk error bisnis (HTTP 200 — kredensial tidak valid):
 
 ```json
 {
-  "type": "https://auth.bank.com/errors/invalid-credentials",
+  "type": "https://auth.bank.com/errors/ERR-LOGIN-001",
   "title": "Invalid Credentials",
   "detail": "The provided credentials are incorrect.",
   "instance": "/api/v1/auth/login",
@@ -936,6 +949,23 @@ Contoh untuk error bisnis (HTTP 200 — kredensial tidak valid):
   "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890"
 }
 ```
+
+`type` adalah URL dasar ditambah `code` (`about:blank` bila URL dasar tidak dikonfigurasi); `title` dan `detail` berasal dari katalog di bawah; `instance` adalah path request; `trace_id` berasal dari trace OpenTelemetry aktif atau header `X-Request-Id` dan dihilangkan bila keduanya tidak ada; field `status` RFC 7807 tidak disertakan. Data tambahan error (mis. `lockout_type`) ikut sebagai field di level atas.
+
+## Katalog Pesan Galat
+
+`title` dan `detail` tidak ditulis di kode: keduanya di-resolve dari tabel basis data service sendiri lewat `kingler/pkg/errcatalog`, yang menerima koneksi `database/sql` yang sudah terhubung. Nama tabel mengikuti konvensi yang sama di semua service dan fitur:
+
+| Urutan | Tabel | Kunci | Kolom |
+|---|---|---|---|
+| 1 | `error_feature` | `rc` dan `type` (fitur, mis. nama method gRPC) | `rc`, `type`, `title`, `description` |
+| 2 | `error_general` | `rc` | `rc`, `title`, `description` |
+| 3 | – | – | Pesan bawaan yang menyebut kode, agar respons selalu terbentuk |
+
+- `rc` adalah kode bisnis (mis. `ERR-LOGIN-001`). Resolusi dicoba di `error_feature` lebih dulu; bila tidak ada, jatuh ke `error_general`.
+- Hasil (termasuk "tidak ditemukan") di-cache di memori selama 10 menit (dapat dikonfigurasi). Kegagalan query dicatat di log, diperlakukan sebagai "tidak ditemukan" pada langkah itu, dan tidak di-cache.
+- Baris `ERR-SYSTEM-001` wajib ada di `error_general`.
+- Kode yang disamarkan (di-mask) ke client tetap dicatat dengan kode aslinya di log.
 
 ## 11.1 API Login
 
@@ -971,7 +1001,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
   "authentication_result": "COMPLETED",
   "access_token": "eyJhbGciOiJSUzI1NiIsInR...",
   "token_type": "Bearer",
-  "expires_in": 900,
+  "expires_in": "900",
   "refresh_token": "dGhpcyBpcyBhIHNlY3...",
   "session_id": "sess_01H9XZ7K2...",
   "aal": "AAL1",
@@ -985,7 +1015,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 {
   "authentication_result": "MFA_REQUIRED",
   "mfa_session_token": "mfa_sess_7Xyz...",
-  "mfa_session_expires_in": 600,
+  "mfa_session_expires_in": "600",
   "available_factors": ["TOTP", "SMS_OTP"],
   "masked_phone": "+62-***-****-7890",
   "code": "00",
@@ -995,8 +1025,8 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 
 **Response 200 (code: ERR-REQUEST-003):** `company_code` tidak ada, atau format pengenal tidak valid.
 **Response 200 (code: ERR-LOGIN-001):** Galat generik kredensial tidak valid — dikembalikan secara identik untuk company code tidak dikenal, username tidak dikenal, dan kata sandi salah.
-**Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` (null untuk `PERMANENT`). Kata sandi salah pada akun terkunci tetap `ERR-LOGIN-001`.
-**Response 429 (code: ERR-RATE-001):** Terkena rate limit (menyertakan `retry_after`).
+**Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` (string kosong untuk `PERMANENT`). Kata sandi salah pada akun terkunci tetap `ERR-LOGIN-001`.
+**Response 429 (code: ERR-RATE-001):** Terkena rate limit (menyertakan `retry_after`, dalam detik).
 
 **Verifikasi caller (mesh):** Endpoint ini hanya menerima request dari BFF Corporate Portal — ditegakkan Istio `AuthorizationPolicy` berdasar SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), bukan dari isi body. Request dari peer lain ditolak mesh sebelum mencapai Auth Service. Identitas peer yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FRD FR-LOGIN-001a.
 
@@ -1133,12 +1163,12 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 **Response 200 — Aktif:**
 ```json
 {
-  "active": true,
+  "active": "true",
   "sub": "identity_01H9XZ...",
   "iss": "https://auth.bank.com",
   "aud": ["corporate-portal"],
-  "iat": 1719720000,
-  "exp": 1719720900,
+  "iat": "1719720000",
+  "exp": "1719720900",
   "jti": "token_abc123...",
   "session_id": "sess_01H9XZ7K2...",
   "aal": "AAL2",
@@ -1148,7 +1178,9 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 }
 ```
 
-**Response 200 — Tidak aktif:** `{ "active": false }`
+**Response 200 — Tidak aktif:** `{ "active": "false" }`
+
+Seluruh field bertipe string, termasuk `active`, `iat`, dan `exp`; ini berbeda dari tipe bawaan RFC 7662 (boolean dan angka), sehingga verifier di API gateway harus mem-parse nilai tersebut.
 
 ### GET /.well-known/jwks.json *(Fase 2)*
 
@@ -1460,22 +1492,21 @@ CREATE INDEX idx_reset_tokens_hash ON password_reset_tokens(token_hash) WHERE NO
 CREATE INDEX idx_reset_tokens_expires ON password_reset_tokens(expires_at) WHERE NOT is_used;
 ```
 
-### outbox_events
+### outbox
 
 ```sql
-CREATE TABLE outbox_events (
-    id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    event_type     VARCHAR(128) NOT NULL,
-    aggregate_type VARCHAR(64) NOT NULL,
-    aggregate_id   UUID NOT NULL,
-    payload        JSONB NOT NULL,
-    status         VARCHAR(32) NOT NULL DEFAULT 'PENDING',
-    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    published_at   TIMESTAMPTZ,
-    retry_count    INT NOT NULL DEFAULT 0,
-    last_error     TEXT
+CREATE TABLE outbox (
+    id         BIGSERIAL   PRIMARY KEY,
+    event_id   UUID        NOT NULL UNIQUE,
+    topic      TEXT        NOT NULL,
+    key        TEXT        NOT NULL DEFAULT '',  -- identity_id; Kafka record key (urutan per identitas)
+    payload    BYTEA       NOT NULL,             -- envelope event (JSON), lihat §13
+    headers    JSONB       NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sent_at    TIMESTAMPTZ
 );
-CREATE INDEX idx_outbox_pending ON outbox_events(created_at) WHERE status = 'PENDING';
+CREATE INDEX outbox_unsent_idx ON outbox (id) WHERE sent_at IS NULL;
+CREATE INDEX outbox_sent_at_idx ON outbox (sent_at) WHERE sent_at IS NOT NULL;
 ```
 
 
@@ -1497,11 +1528,11 @@ authentication_sessions (1) ─ (N) login_attempts
 
 # 13. Domain Event
 
-Seluruh event dipublikasikan ke Kafka dengan envelope:
+Seluruh event dipublikasikan ke Kafka dengan envelope berikut. Envelope disimpan utuh sebagai `payload` pada tabel `outbox`; `event_id` berupa UUID dan nilainya sama dengan kolom `event_id` serta header Kafka `event_id` yang dipakai consumer untuk de-duplikasi:
 
 ```json
 {
-  "event_id": "evt_01H9XZ...",
+  "event_id": "3f2b8c1e-9a4d-4e6b-b7c2-5d1f0a9e8c34",
   "event_type": "auth.LoginSucceeded",
   "event_version": "1.0",
   "occurred_at": "2026-06-30T09:00:00.000Z",
