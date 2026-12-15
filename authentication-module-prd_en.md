@@ -794,7 +794,7 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Independently 
 │  │              │    │   (Use Cases / Application Services)   │   │
 │  │              │    └────────────────┬───────────────────────┘   │
 │  │ - REST API   │                     │                            │
-│  │   (gateway)  │                     │                            │
+│  │   (chi)      │                     │                            │
 │  │ - gRPC (svc- │    ┌────────────────▼───────────────────────┐   │
 │  │   to-svc &   │    │                                        │   │
 │  │   streaming) │    │                                        │   │
@@ -821,12 +821,12 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Independently 
 | Layer | Technology | Rationale |
 |---|---|---|
 | Runtime | Go 1.26+ | Performance, low memory footprint, single static binary deployment |
-| Framework | grpc-gateway v2 (`grpc-ecosystem/grpc-gateway`) | REST is derived from the `.proto` contract (`google.api.http` annotations); one handler implementation serves both REST and gRPC |
+| Framework | `go-chi/chi` v5 + `oapi-codegen` (strict server); `grpc-go` | REST is written directly from the OpenAPI contract with the chi router; gRPC only for service-to-service internal RPCs and streaming (see ADR-0001) |
 | API Protocol (primary) | REST/JSON over HTTPS | All unary (request–response) interactions; easiest to consume for BFFs, mobile apps, and the API gateway |
 | API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §10.5 |
-| gRPC Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection on `.proto` contracts |
-| Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized `.proto` contracts and generated Go stubs; the source of truth for REST and gRPC |
-| Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server and gateway, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
+| Contract Tooling | Buf (`buf lint`, `buf breaking`); OpenAPI lint and diff | Linting and breaking-change detection for the `.proto` and `openapi.yaml` contracts |
+| Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts and generated Go code: `openapi.yaml` for REST, `.proto` for gRPC |
+| Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
 | Database | PostgreSQL 16 | ACID compliance, strong encryption extensions |
 | Cache / Session | Redis 7 (Cluster) | Low-latency token validation and revocation list |
 | Message Broker | Apache Kafka | Durable, ordered domain event delivery |
@@ -868,19 +868,19 @@ The Authentication Module **no longer follows a gRPC-first approach**. Transport
 | Communication Pattern | Transport | Notes |
 |---|---|---|
 | Unary — called by a BFF, the mobile app, or through the API Gateway | **REST/JSON** | Default for every capability. All endpoints in §11 fall into this category. BFFs reach only the REST port and **must not** use unary gRPC. |
-| Unary — communication between backend services (service-to-service) | REST/JSON or gRPC | Unary gRPC is allowed **only** when the caller is another backend service inside the mesh (e.g. Fraud Context, Corporate Context, other domain services), not a BFF. |
+| Unary — communication between backend services (service-to-service) | **gRPC** | Only for callers that are other backend services inside the mesh (e.g. Fraud Context, Corporate Context, other domain services), not BFFs. Service-to-service REST is **not allowed** and is rejected on the REST port (§10.5.4). |
 | Server streaming (one request → many responses) | gRPC | The server pushes a series of messages to the client over a single stream. |
 | Client streaming (many requests → one response) | gRPC | The client sends a series of messages; the server replies with one summary. |
 | Bidirectional streaming (many ↔ many) | gRPC | Both sides send messages independently over a single stream. |
 
 **Decision rules:**
 1. A need consumed by the Corporate Portal BFF, the Bank Administration Portal (directly from the browser via the internal API Gateway), the mobile app, or traffic from the API Gateway that can be met with one request and one response **must** be exposed as REST.
-2. A unary need consumed **only** by other backend services may be exposed as unary gRPC. If the same capability is also needed by a BFF, it is still exposed via REST for the BFF; both are served by the same use case.
+2. A unary need consumed **only** by other backend services **must** be exposed as unary gRPC. If the same capability is also needed by a BFF, it is still exposed via REST for the BFF; both are served by the same use case.
 3. gRPC streaming is used when a need inherently requires one of the three streaming patterns above, regardless of the consumer (as long as it is inside the mesh). Short-interval REST polling that loads the system is a signal that the need should move to server streaming.
 
-### 10.5.2 gRPC and REST Delivery (grpc-gateway)
+### 10.5.2 REST and gRPC Delivery
 
-REST and gRPC are served by a single `delivery` layer. The `.proto` contracts in the `probopass` repository are the source of truth for both: every unary RPC that must be reachable over REST carries a `google.api.http` annotation, and grpc-gateway translates a REST request into a gRPC call over a loopback connection to the same gRPC server. One handler implementation therefore serves both transports, and interceptors (error mapping, logging, authentication) apply identically to both. Contracts are not stored in the service repository: the `.proto` files and their generated Go stubs live in `probopass`. An OpenAPI document, if consumers need one, is generated from the same contract.
+REST and gRPC are two separate inbound adapters in the `delivery` layer that call the same use cases (see ADR-0001). REST is implemented with `chi`; its contract is `openapi.yaml` in the `probopass` repository, and the types and server interface are generated with `oapi-codegen` (strict server, chi target). gRPC carries only `InternalAuthService` and the streaming `service`s; its contract is `.proto` in `probopass`. Public RPCs are not defined in `.proto`, and there are no `google.api.http` annotations. A capability genuinely needed on both transports (§10.5.1 rule 2) is defined in both contracts and served by the same use case. Contracts are not kept in the service repository: `openapi.yaml`, `.proto`, and the generated Go code live in `probopass`.
 
 ```
 auth-service/
@@ -892,20 +892,20 @@ auth-service/
     ├── repository/            # ports + outbound adapters (PostgreSQL, Redis, Kafka, Vault, Identity client, response code catalog)
     ├── validator/             # input validation → business-coded errors
     └── delivery/
-        ├── grpc/              # gRPC server implementing the generated interface
-        ├── rest/              # grpc-gateway registration + REST error policy
+        ├── http/              # chi router, HTTP middleware, oapi-codegen strict server implementation
+        ├── grpc/              # InternalAuthService + streaming services
         ├── dto/               # input structures + validation rules
-        └── mapper/            # Protobuf ↔ use case input/result mapping
+        └── mapper/            # OpenAPI DTO ↔ use case, Protobuf ↔ use case
 ```
 
 Delivery rules:
-1. **Thin delivery** — `delivery/grpc` only maps Protobuf messages to use case input (through `validator` and `mapper`) and the result back to Protobuf messages. No business logic in delivery. `delivery/rest` has no handlers of its own: REST is gRPC translated by grpc-gateway.
-2. **Versioned contract** — Protobuf packages are named `probopass.auth.v1`; incompatible changes must ship in a new versioned package (`probopass.auth.v2`). `buf breaking` runs in CI.
-3. **Separate unary and streaming services** — service-to-service unary RPCs live in their own Protobuf `service` (e.g. `probopass.auth.v1.InternalAuthService`), separate from the streaming `service`. RPCs on `InternalAuthService` carry no HTTP annotation, so they are never exposed as REST. This separation makes it easier to enforce authorization per caller group (see §10.5.4).
-4. **BFFs reach REST only** — BFFs access unary functionality only through the REST port. Unary RPCs on the gRPC port may only be called by backend-service SPIFFE IDs on an allowlist; BFF SPIFFE IDs are rejected on the gRPC port via a per-port Istio `AuthorizationPolicy`, and re-checked by a gRPC interceptor (defense in depth).
-5. **gRPC server is always on** — REST is served by grpc-gateway, which calls the gRPC server over a loopback connection, so the gRPC server cannot be disabled. The REST port and the gRPC port are separate so access policy can be set per port. REST handlers must be registered over a gRPC connection rather than by calling the server in-process, because the in-process path bypasses interceptors (including error mapping).
-6. **Client stubs are published** — generated Go stubs are published through the `probopass` module so consumer services (backend services, the API gateway, and BFFs for streaming RPCs only) do not need to regenerate them.
-7. **Uniform response contract** — response messages of RPCs exposed over REST carry only the payload. The REST gateway (`kingler` `middleware.GatewayOptions`) wraps every successful response with `code` and `code_client` set to `"00"`, `title` and `detail` from the response code catalog, and the payload under `data` (`{}` for an empty message). gRPC callers receive the message without the envelope. All scalar fields in the contract are of type `string` (see §11).
+1. **Thin delivery** — `delivery/http` and `delivery/grpc` only map requests to use case input (through `validator` and `mapper`) and the result back to the response. No business logic in delivery.
+2. **Versioned contract** — REST is versioned in the path (`/api/v1/...`); incompatible changes ship under `/api/v2`. Protobuf packages are named `probopass.auth.v1`; incompatible changes ship in a new versioned package (`probopass.auth.v2`). CI runs linting and breaking-change detection for both (`buf lint`/`buf breaking` for `.proto`, OpenAPI lint and diff for `openapi.yaml`).
+3. **Separate unary and streaming services** — service-to-service unary RPCs live in their own Protobuf `service` (e.g. `probopass.auth.v1.InternalAuthService`), separate from the streaming `service`. This separation makes per-caller-group authorization easier to enforce (see §10.5.4).
+4. **Consumers separated per port, both ways** — the REST port serves only edge consumers: the Corporate Portal BFF, the API Gateway (including token introspection), and the internal API Gateway (Bank Administration Portal). The unary gRPC port serves only allowlisted backend services. BFF SPIFFE IDs are rejected on the unary gRPC port, and backend-service SPIFFE IDs are rejected on the REST port (see §10.5.4). Both are enforced by a per-port Istio `AuthorizationPolicy` and re-checked in the application (defense in depth).
+5. **Separate ports, optional gRPC server** — the REST port and the gRPC port are separate so access policy can be set per port. REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
+6. **Generated code is published** — gRPC stubs (Go) and the REST types and server interface generated by `oapi-codegen` are published through the `probopass` module, so services do not regenerate them. No REST client is published for backend services, because service-to-service REST is not allowed.
+7. **Uniform response contract** — REST responses are rendered by the `kingler` HTTP renderer: the success envelope (`code` and `code_client` set to `"00"`, `title` and `detail` from the response code catalog, the payload under `data`, `{}` when there is none) and RFC 7807 documents for errors. gRPC messages carry only the payload; gRPC errors carry the business code in `ErrorInfo`. All scalar fields in the contract are of type `string` (see §11).
 
 ### 10.5.3 Candidate gRPC RPCs (Illustrative)
 
@@ -921,19 +921,20 @@ The list below is **not a scope commitment** for this release; it only illustrat
 | Client streaming | `BulkRevokeSessions` | Deferred — no consumer in Phase 1 | Upload a large list of sessions/users to revoke, answered with one result summary. A browser cannot open a gRPC client stream and the Bank Administration Portal has no BFF yet, so this RPC is implemented together with F-012 |
 | Bidirectional streaming | `ValidateTokens` | API Gateway | Long-lived, low-latency token validation/introspection channel, reducing per-request overhead |
 
-### 10.5.4 gRPC Security and Error Handling
+### 10.5.4 Transport Security and Error Handling
 
 - **Mesh-internal only** — gRPC endpoints are not exposed to the internet or the mobile app. Caller identity is proven via Istio mTLS peer identity (SPIFFE ID) and enforced by `AuthorizationPolicy`, the same as the BFF login endpoints in §11.1.
 - **Authorization per caller group** — the service-to-service unary `service` only allows backend-service SPIFFE IDs on the allowlist; BFF SPIFFE IDs are rejected. The streaming `service` allows the consumers listed in §10.5.3, including BFFs.
+- **Rejecting service-to-service REST** — service-to-service REST is not allowed and is rejected in layers: (1) the Istio `AuthorizationPolicy` on the REST port allows only the SPIFFE IDs of the Corporate Portal BFF, the API Gateway, and the internal API Gateway (default deny; other callers get HTTP 403 from Envoy); (2) the `kingler` HTTP middleware reads the caller's SPIFFE ID from the `X-Forwarded-Client-Cert` header (the sidecar is configured with `forwardClientCertDetails: SANITIZE_SET`) and rejects callers outside the allowlist, including when the header is missing, with HTTP 403 and `ERR-ACCESS-001`; (3) rejections are recorded in metrics and logs with the caller's SPIFFE ID, and alerted on; (4) no service-to-service REST client is provided, so backend-service needs are directed to `InternalAuthService`. The allowlist lives in one configuration that generates the `AuthorizationPolicy` and is read by the middleware, so the two cannot drift.
 - **Error code parity** — use cases return business-coded errors (`code`, `code_client`, and extra data). The `AppError` interceptor maps them to standard gRPC status codes (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, etc.) and carries `code`, `code_client`, and the extra data in `google.rpc.ErrorInfo` (`reason` and `metadata`). Human-readable text (`title`, `detail`) is not sent over gRPC: at the REST edge both are resolved from the response code catalog by `code` (see §11 Response Code Catalog). On REST, the extra data is rendered inside the `data` object. On the caller side of service-to-service calls, outbound gRPC connections install the `ClientAppError` interceptor (`kingler`), so upstream errors arrive as the same `apperror`: business errors keep their `code`, `code_client`, and extra data, while transport failures and upstream system errors become `ERR-SYSTEM-001`. The calling adapter decides explicitly whether to forward the upstream code to its own clients or map it to a code of its own; catalog lookups are always scoped to the caller's RPC. Success carries no response code over gRPC: `err == nil` means success. On REST, `trace_id` comes from the active OpenTelemetry trace (or the `X-Request-Id` header); gRPC callers get trace context through standard OpenTelemetry propagation. The error catalog still refers to FRD §13.
 - **Stream management** — every stream must have a lifetime limit (max connection age), keepalive, and a limit on concurrent streams per caller, so long-lived streams neither block rolling deployments nor exhaust pod resources.
-- **Observability** — OpenTelemetry interceptors are installed for all RPCs; per-stream metrics (duration, message count, close reason) are recorded separately from REST metrics.
+- **Observability** — OpenTelemetry gRPC interceptors and HTTP middleware are installed for all RPCs and endpoints; per-stream metrics (duration, message count, close reason) are recorded separately from REST metrics.
 
 ---
 
 # 11. REST API Design
 
-REST is the primary transport for all unary operations of this module and the only unary transport BFFs may use (see §10.5); gRPC contracts exist only for service-to-service unary between backend services and for streaming needs. All APIs: JSON, versioned under `/api/v1/auth`, HTTPS required. Errors conform to RFC 7807, minus the `status` field. HTTP transport status is 200 for all business-logic errors (invalid credentials, account not found, locked account, bad request body, etc.); only `ERR-SESSION-002`/`ERR-TOKEN-004` (verified via API gateway token introspection), the 429 rate-limit family, and 5xx system errors keep their real HTTP status. Every response body — success or error — carries top-level `code`, `code_client`, `title`, and `detail` fields; on success `code` and `code_client` are `"00"` and the payload is inside the `data` object (see Standard Success Response). Every success response uses HTTP 200; there are no 204 No Content responses. An error without a business code (an unexpected failure) is returned with `code` `ERR-SYSTEM-001` and its real HTTP status. All scalar fields in requests and responses are strings: numbers and booleans are written as strings (e.g. `"expires_in": "900"`); arrays and objects stay, with string elements. See FRD §13 for the full error catalog and §13.9 for the `code_client` catalog (draft).
+REST is the primary transport for all unary operations of this module and the only unary transport BFFs may use (see §10.5); gRPC contracts exist only for service-to-service unary between backend services and for streaming needs. All APIs: JSON, versioned under `/api/v1/auth`, HTTPS required. Errors conform to RFC 7807, minus the `status` field. HTTP transport status is 200 for all business-logic errors (invalid credentials, account not found, locked account, bad request body, etc.); only `ERR-SESSION-002`/`ERR-TOKEN-004` (verified via API gateway token introspection), `ERR-ACCESS-001` (403, caller outside the REST port allowlist, §10.5.4), the 429 rate-limit family, and 5xx system errors keep their real HTTP status. Every response body — success or error — carries top-level `code`, `code_client`, `title`, and `detail` fields; on success `code` and `code_client` are `"00"` and the payload is inside the `data` object (see Standard Success Response). Every success response uses HTTP 200; there are no 204 No Content responses. An error without a business code (an unexpected failure) is returned with `code` `ERR-SYSTEM-001` and its real HTTP status. All scalar fields in requests and responses are strings: numbers and booleans are written as strings (e.g. `"expires_in": "900"`); arrays and objects stay, with string elements. See FRD §13 for the full error catalog and §13.9 for the `code_client` catalog (draft).
 
 ## Standard Error Response
 
