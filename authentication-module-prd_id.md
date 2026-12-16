@@ -793,7 +793,7 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice y
 │  │              │    │   (Use Cases / Application Services)   │   │
 │  │              │    └────────────────┬───────────────────────┘   │
 │  │ - REST API   │                     │                            │
-│  │   (gateway)  │                     │                            │
+│  │   (chi)      │                     │                            │
 │  │ - gRPC (antar│    ┌────────────────▼───────────────────────┐   │
 │  │   service &  │    │                                        │   │
 │  │   streaming) │    │                                        │   │
@@ -820,12 +820,12 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Microservice y
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
 | Runtime | Go 1.26+ | Performa tinggi, penggunaan memori rendah, deployment sebagai binary statis tunggal |
-| Framework | grpc-gateway v2 (`grpc-ecosystem/grpc-gateway`) | REST diturunkan dari kontrak `.proto` (anotasi `google.api.http`); satu implementasi handler melayani REST dan gRPC |
+| Framework | `go-chi/chi` v5 + `oapi-codegen` (strict server); `grpc-go` | REST ditulis langsung dari kontrak OpenAPI dengan router chi; gRPC hanya untuk RPC internal antar service dan streaming (lihat ADR-0001) |
 | Protokol API (utama) | REST/JSON over HTTPS | Seluruh interaksi unary (request–response); paling mudah dikonsumsi BFF, aplikasi mobile, dan API gateway |
 | Protokol API (sekunder) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary antar service backend (bukan BFF) dan kebutuhan streaming (server, client, bidirectional); lihat §10.5 |
-| Tooling Kontrak gRPC | Buf (`buf lint`, `buf breaking`) | Linting dan deteksi breaking change pada kontrak `.proto` |
-| Repositori Kontrak | `probopass` (`github.com/kurnhyalcantara/probopass`) | Kontrak `.proto` terpusat dan stub Go hasil generate; sumber kebenaran untuk REST dan gRPC |
-| Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC dan gateway, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, dan katalog kode respons `errcatalog` |
+| Tooling Kontrak | Buf (`buf lint`, `buf breaking`); lint dan diff OpenAPI | Linting dan deteksi breaking change pada kontrak `.proto` dan `openapi.yaml` |
+| Repositori Kontrak | `probopass` (`github.com/kurnhyalcantara/probopass`) | Kontrak terpusat dan kode Go hasil generate: `openapi.yaml` untuk REST, `.proto` untuk gRPC |
+| Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC, router dan middleware HTTP, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, dan katalog kode respons `errcatalog` |
 | Basis Data | PostgreSQL 16 | Kepatuhan ACID, ekstensi enkripsi yang kuat |
 | Cache / Sesi | Redis 7 (Cluster) | Validasi token dan daftar pencabutan berlatensi rendah |
 | Message Broker | Apache Kafka | Pengiriman domain event yang durabel dan terurut |
@@ -867,19 +867,19 @@ Modul Autentikasi **tidak lagi menganut pendekatan gRPC-first**. Pemilihan trans
 | Pola Komunikasi | Transport | Keterangan |
 |---|---|---|
 | Unary — dipanggil BFF, aplikasi mobile, atau melalui API Gateway | **REST/JSON** | Default untuk seluruh kapabilitas. Seluruh endpoint di §11 termasuk kategori ini. BFF hanya mengakses port REST dan **tidak boleh** memakai gRPC unary. |
-| Unary — komunikasi antar service backend (service-to-service) | REST/JSON atau gRPC | gRPC unary diperbolehkan **hanya** bila pemanggilnya adalah service backend lain di dalam mesh (mis. Fraud Context, Corporate Context, service domain lain), bukan BFF. |
+| Unary — komunikasi antar service backend (service-to-service) | **gRPC** | Hanya untuk pemanggil service backend lain di dalam mesh (mis. Fraud Context, Corporate Context, service domain lain), bukan BFF. REST antar service backend **tidak diizinkan** dan ditolak di port REST (§10.5.4). |
 | Server streaming (satu request → banyak response) | gRPC | Server mendorong rangkaian pesan ke client melalui satu stream. |
 | Client streaming (banyak request → satu response) | gRPC | Client mengirim rangkaian pesan, server membalas satu ringkasan. |
 | Bidirectional streaming (banyak ↔ banyak) | gRPC | Kedua pihak mengirim pesan secara independen di atas satu stream. |
 
 **Aturan keputusan:**
 1. Kebutuhan yang dikonsumsi BFF Corporate Portal, Bank Administration Portal (langsung dari peramban via API Gateway internal), aplikasi mobile, atau lalu lintas dari API Gateway dan dapat dipenuhi dengan satu request dan satu response **wajib** diekspos sebagai REST.
-2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain boleh diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; keduanya dilayani oleh use case yang sama.
+2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain **wajib** diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; keduanya dilayani oleh use case yang sama.
 3. gRPC streaming dipakai bila kebutuhan secara inheren memerlukan salah satu dari tiga pola streaming di atas, siapa pun konsumennya (selama berada di dalam mesh). Polling REST berinterval pendek yang membebani sistem merupakan sinyal bahwa kebutuhan tersebut sebaiknya dipindah ke server streaming.
 
-### 10.5.2 Delivery gRPC dan REST (grpc-gateway)
+### 10.5.2 Delivery REST dan gRPC
 
-REST dan gRPC dilayani oleh satu lapisan `delivery`. Kontrak `.proto` di repository `probopass` adalah sumber kebenaran untuk keduanya: setiap RPC unary yang perlu diakses lewat REST diberi anotasi `google.api.http`, dan grpc-gateway menerjemahkan request REST menjadi pemanggilan gRPC lewat koneksi loopback ke server gRPC yang sama. Dengan begitu satu implementasi handler melayani kedua transport, dan interceptor (pemetaan error, logging, autentikasi) berlaku sama untuk keduanya. Kontrak tidak disimpan di repository service: `.proto` dan stub Go hasil generate berada di `probopass`. Dokumen OpenAPI, bila dibutuhkan konsumen, dihasilkan dari kontrak yang sama.
+REST dan gRPC adalah dua adapter inbound terpisah di lapisan `delivery` yang memanggil use case yang sama (lihat ADR-0001). REST diimplementasikan dengan `chi`; kontraknya `openapi.yaml` di repository `probopass`, dan type serta interface server di-generate dengan `oapi-codegen` (strict server, target chi). gRPC hanya memuat `InternalAuthService` dan `service` streaming; kontraknya `.proto` di `probopass`. RPC publik tidak didefinisikan di `.proto`, dan tidak ada anotasi `google.api.http`. Kapabilitas yang memang dibutuhkan di kedua transport (§10.5.1 poin 2) didefinisikan di kedua kontrak dan dilayani use case yang sama. Kontrak tidak disimpan di repository service: `openapi.yaml`, `.proto`, dan kode Go hasil generate berada di `probopass`.
 
 ```
 auth-service/
@@ -891,20 +891,20 @@ auth-service/
     ├── repository/            # port + adapter outbound (PostgreSQL, Redis, Kafka, Vault, Identity client, katalog kode respons)
     ├── validator/             # validasi input → error berkode bisnis
     └── delivery/
-        ├── grpc/              # implementasi server gRPC dari interface hasil generate
-        ├── rest/              # registrasi grpc-gateway + kebijakan error REST
+        ├── http/              # router chi, middleware HTTP, implementasi strict server oapi-codegen
+        ├── grpc/              # InternalAuthService + service streaming
         ├── dto/               # struktur input + aturan validasi
-        └── mapper/            # pemetaan Protobuf ↔ input/hasil use case
+        └── mapper/            # DTO OpenAPI ↔ use case, Protobuf ↔ use case
 ```
 
 Ketentuan delivery:
-1. **Delivery tipis** — `delivery/grpc` hanya memetakan pesan Protobuf ke input use case (lewat `validator` dan `mapper`) dan hasilnya kembali ke pesan Protobuf. Tidak ada logika bisnis di delivery. `delivery/rest` tidak memiliki handler sendiri: REST adalah gRPC yang diterjemahkan grpc-gateway.
-2. **Kontrak terversi** — package Protobuf memakai penamaan `probopass.auth.v1`; perubahan yang tidak kompatibel wajib dirilis di package versi baru (`probopass.auth.v2`). `buf breaking` dijalankan di CI.
-3. **Pemisahan service unary dan streaming** — RPC unary antar service ditempatkan pada `service` Protobuf tersendiri (mis. `probopass.auth.v1.InternalAuthService`), terpisah dari `service` streaming. RPC pada `InternalAuthService` tidak diberi anotasi HTTP sehingga tidak pernah terekspos sebagai REST. Pemisahan ini memudahkan penegakan otorisasi per kelompok pemanggil (lihat §10.5.4).
-4. **BFF hanya lewat REST** — BFF mengakses fungsionalitas unary hanya melalui port REST. RPC unary pada port gRPC hanya boleh dipanggil oleh SPIFFE ID service backend yang terdaftar dalam allowlist; SPIFFE ID BFF ditolak pada port gRPC melalui `AuthorizationPolicy` Istio yang ditetapkan per port, dan diperiksa ulang oleh interceptor gRPC (defense in depth).
-5. **Server gRPC selalu aktif** — REST dilayani grpc-gateway yang memanggil server gRPC lewat koneksi loopback, sehingga server gRPC tidak dapat dinonaktifkan. Port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port. Handler REST wajib didaftarkan lewat koneksi gRPC, bukan memanggil server secara in-process, karena jalur in-process melewati interceptor (termasuk pemetaan error).
-6. **Stub client dipublikasikan** — stub Go hasil generate dipublikasikan lewat module `probopass` agar service konsumen (service backend, API gateway, dan BFF khusus untuk RPC streaming) tidak perlu men-generate ulang.
-7. **Kontrak respons seragam** — message response pada RPC yang diekspos REST hanya memuat payload. Gateway REST (`kingler` `middleware.GatewayOptions`) membungkus setiap respons sukses dengan `code` dan `code_client` bernilai `"00"`, `title` dan `detail` dari katalog kode respons, serta payload di dalam `data` (`{}` bila message kosong). Pemanggil gRPC menerima message tanpa envelope. Seluruh field skalar pada kontrak bertipe `string` (lihat §11).
+1. **Delivery tipis** — `delivery/http` dan `delivery/grpc` hanya memetakan request ke input use case (lewat `validator` dan `mapper`) dan hasilnya kembali ke response. Tidak ada logika bisnis di delivery.
+2. **Kontrak terversi** — REST terversi di path (`/api/v1/...`); perubahan yang tidak kompatibel dirilis di `/api/v2`. Package Protobuf memakai penamaan `probopass.auth.v1`; perubahan yang tidak kompatibel dirilis di package versi baru (`probopass.auth.v2`). CI menjalankan lint dan deteksi breaking change untuk keduanya (`buf lint`/`buf breaking` untuk `.proto`, lint dan diff OpenAPI untuk `openapi.yaml`).
+3. **Pemisahan service unary dan streaming** — RPC unary antar service ditempatkan pada `service` Protobuf tersendiri (mis. `probopass.auth.v1.InternalAuthService`), terpisah dari `service` streaming. Pemisahan ini memudahkan penegakan otorisasi per kelompok pemanggil (lihat §10.5.4).
+4. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi: BFF Corporate Portal, API Gateway (termasuk introspeksi token), dan API Gateway internal (Bank Administration Portal). Port gRPC unary hanya melayani service backend dalam allowlist. SPIFFE ID BFF ditolak di port gRPC unary, dan SPIFFE ID service backend ditolak di port REST (lihat §10.5.4). Keduanya ditegakkan `AuthorizationPolicy` Istio per port dan diperiksa ulang di aplikasi (defense in depth).
+5. **Port terpisah, server gRPC opsional** — port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port. REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
+6. **Kode hasil generate dipublikasikan** — stub gRPC (Go) dan type serta interface server REST hasil `oapi-codegen` dipublikasikan lewat module `probopass`, agar service tidak perlu men-generate ulang. Tidak ada client REST yang dipublikasikan untuk service backend, karena REST antar service tidak diizinkan.
+7. **Kontrak respons seragam** — respons REST dirender oleh renderer HTTP `kingler`: envelope sukses (`code` dan `code_client` bernilai `"00"`, `title` dan `detail` dari katalog kode respons, payload di `data`, `{}` bila tanpa payload) dan dokumen RFC 7807 untuk galat. Message gRPC hanya memuat payload; galat gRPC membawa kode bisnis di `ErrorInfo`. Seluruh field skalar pada kontrak bertipe `string` (lihat §11).
 
 ### 10.5.3 Kandidat RPC gRPC (Ilustratif)
 
@@ -920,19 +920,20 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 | Client streaming | `BulkRevokeSessions` | Ditunda — belum ada konsumen pada Fase 1 | Mengunggah daftar sesi/pengguna dalam jumlah besar untuk dicabut, dibalas satu ringkasan hasil. Peramban tidak dapat membuka gRPC client streaming dan Bank Administration Portal belum memakai BFF, sehingga RPC ini baru diimplementasikan bersama F-012 |
 | Bidirectional streaming | `ValidateTokens` | API Gateway | Kanal validasi/introspeksi token berlatensi rendah yang berumur panjang, mengurangi overhead per-request |
 
-### 10.5.4 Keamanan dan Penanganan Galat gRPC
+### 10.5.4 Keamanan dan Penanganan Galat Transport
 
 - **Hanya internal mesh** — endpoint gRPC tidak diekspos ke internet maupun aplikasi mobile. Identitas pemanggil dibuktikan lewat mTLS peer identity (SPIFFE ID) Istio dan ditegakkan `AuthorizationPolicy`, sama seperti endpoint login BFF di §11.1.
 - **Otorisasi per kelompok pemanggil** — `service` unary antar service hanya mengizinkan SPIFFE ID service backend dalam allowlist; SPIFFE ID BFF ditolak. `service` streaming mengizinkan konsumen yang tercantum pada §10.5.3, termasuk BFF.
+- **Penolakan REST antar service** — REST antar service backend tidak diizinkan dan ditolak berlapis: (1) `AuthorizationPolicy` Istio pada port REST hanya mengizinkan SPIFFE ID BFF Corporate Portal, API Gateway, dan API Gateway internal (default deny; pemanggil lain mendapat HTTP 403 dari Envoy); (2) middleware HTTP `kingler` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (sidecar dikonfigurasi `forwardClientCertDetails: SANITIZE_SET`) dan menolak pemanggil di luar allowlist, termasuk bila header tidak ada, dengan HTTP 403 dan `ERR-ACCESS-001`; (3) penolakan dicatat di metrik dan log beserta SPIFFE ID pemanggil, dan di-alert; (4) tidak ada client REST antar service yang disediakan, sehingga kebutuhan service backend diarahkan ke `InternalAuthService`. Allowlist disimpan di satu konfigurasi yang dipakai untuk men-generate `AuthorizationPolicy` dan dibaca middleware, agar keduanya tidak menyimpang.
 - **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons berdasarkan `code` (lihat §11 Katalog Kode Respons). Di REST, data tambahan dirender di dalam objek `data`. Di sisi pemanggil antar service, koneksi gRPC keluar dipasangi interceptor `ClientAppError` (`kingler`), sehingga error upstream diterima sebagai `apperror` yang sama: error bisnis tetap membawa `code`, `code_client`, dan data tambahannya, sedangkan kegagalan transport dan error sistem upstream menjadi `ERR-SYSTEM-001`. Adapter pemanggil memutuskan secara eksplisit apakah meneruskan kode upstream ke kliennya atau memetakannya ke kode sendiri; cakupan lookup katalog selalu memakai RPC milik service pemanggil. Sukses tidak membawa response code lewat gRPC: `err == nil` berarti sukses. `trace_id` pada REST berasal dari trace OpenTelemetry aktif (atau header `X-Request-Id`); pemanggil gRPC memperoleh konteks trace lewat propagasi OpenTelemetry standar. Katalog error tetap mengacu FRD §13.
 - **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi rolling deployment maupun menghabiskan resource pod.
-- **Observabilitas** — interceptor OpenTelemetry dipasang untuk seluruh RPC; metrik per stream (durasi, jumlah pesan, alasan penutupan) dicatat terpisah dari metrik REST.
+- **Observabilitas** — interceptor gRPC dan middleware HTTP OpenTelemetry dipasang untuk seluruh RPC dan endpoint; metrik per stream (durasi, jumlah pesan, alasan penutupan) dicatat terpisah dari metrik REST.
 
 ---
 
 # 11. Desain REST API
 
-REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code`, `code_client`, `title`, dan `detail` di level atas; saat sukses `code` dan `code_client` bernilai `"00"` dan payload ada di dalam objek `data` (lihat Respons Sukses Standar). Seluruh respons sukses memakai HTTP 200; tidak ada respons 204 No Content. Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli. Seluruh field skalar pada request dan response bertipe string: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string. Lihat FRD §13 untuk katalog error lengkap dan §13.9 untuk katalog `code_client` (draf).
+REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), `ERR-ACCESS-001` (403, pemanggil di luar allowlist port REST, §10.5.4), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code`, `code_client`, `title`, dan `detail` di level atas; saat sukses `code` dan `code_client` bernilai `"00"` dan payload ada di dalam objek `data` (lihat Respons Sukses Standar). Seluruh respons sukses memakai HTTP 200; tidak ada respons 204 No Content. Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli. Seluruh field skalar pada request dan response bertipe string: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string. Lihat FRD §13 untuk katalog error lengkap dan §13.9 untuk katalog `code_client` (draf).
 
 ## Respons Galat Standar
 
