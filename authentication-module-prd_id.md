@@ -126,7 +126,7 @@ Domain Discovery dilakukan menggunakan metodologi Event Storming, dengan menelaa
 
 | Aktor | Tipe | Pola Interaksi |
 |---|---|---|
-| Bank Administrator | Manusia | Peramban web melalui Bank Administration Portal (hanya dari jaringan internal/VPN; tanpa BFF pada Fase 1); login tanpa company code (realm internal bank) |
+| Bank Administrator | Manusia | Peramban web melalui Bank Administration Portal (hanya dari jaringan internal/VPN; Laravel sebagai BFF); login tanpa company code (realm internal bank) |
 | Corporate User | Manusia | Peramban web melalui Corporate Portal; login dengan company code + username |
 | Mobile Approver | Manusia | Aplikasi mobile native; login dengan company code + username |
 | API Client (Mesin) | Sistem | Alur OAuth2 Client Credentials |
@@ -447,10 +447,16 @@ Menerima **Company Code**, **Username**, dan kata sandi. Sistem me-resolve pasan
 - Resolusi pengenal wajib terjadi **sebelum** verifikasi kata sandi, karena kebijakan lockout dan kebijakan MFA dievaluasi per identitas.
 
 **Aktor tanpa korporasi (Bank Administrator):**
-Bank Administrator tidak dimiliki oleh korporasi mana pun dan login lewat endpoint terpisah, `POST /api/v1/auth/admin/login` (§11.1), yang tidak memiliki field `company_code`. Endpoint ini hanya dapat dijangkau dari jaringan internal bank, sehingga pengguna korporasi tidak dapat mencapainya. Detail pembatasan jaringan dan verifikasi caller ada di §11.1. Menghilangkan `company_code` pada `POST /api/v1/auth/login` (korporasi) tetap `ERR-REQUEST-003` (lihat §13.0).
+Bank Administrator tidak dimiliki oleh korporasi mana pun dan login lewat endpoint terpisah, `POST /api/v1/auth/admin/login` (§11.1), yang tidak memiliki field `company_code`. Endpoint ini hanya dapat dijangkau dari jaringan internal bank, sehingga pengguna korporasi tidak dapat mencapainya. Detail pembatasan jaringan dan verifikasi caller ada di §11.1. Menghilangkan `company_code` pada `POST /api/v1/auth/login` (korporasi) tetap `ERR-REQUEST-003`.
 
 **Pencegahan enumerasi korporasi:**
 `company_code` yang tidak dikenal harus menghasilkan respons, kode status, dan profil waktu yang identik dengan kata sandi salah (lihat FR-LOGIN-003). Sistem tidak boleh mengungkapkan apakah suatu korporasi terdaftar.
+
+**FR-LOGIN-001a: Identitas Pemanggil Login**
+Setiap client memiliki endpoint login sendiri (§11.1). Identitas client ditentukan oleh endpoint dan bukti identitas pemanggil, tidak pernah oleh nilai di body request:
+- `/auth/login` hanya menerima BFF Corporate Portal (Next.js), dan `/auth/admin/login` hanya menerima BFF Bank Administration Portal (Laravel). Keduanya dibuktikan dengan SPIFFE ID lewat mTLS mesh.
+- `/auth/mobile/login` melayani Mobile Approval. `client_id`-nya diklaim sendiri dan tidak terautentikasi, sehingga penggunaannya dibatasi BR-013.
+- Identitas yang ditetapkan di sini menentukan realm, klaim `aud`, dan kebijakan sesi (FR-LOGIN-006, FR-SESSION-002).
 
 **FR-LOGIN-002: Autentikasi Email/Kata Sandi (Siap untuk Masa Depan)**
 Arsitektur harus mendukung email sebagai pengenal login tanpa perubahan skema. Pencarian kredensial harus agnostik terhadap tipe pengenal: port resolusi menerima value object `LoginIdentifier` dan tidak mengasumsikan bentuk `username`. Implementasi ditunda ke Fase 2.
@@ -516,6 +522,7 @@ Kebijakan yang dapat dikonfigurasi: Izinkan semua sesi bersamaan; Batasi N (yang
 - Mengirim melalui Notification Context (asinkron)
 - Sekali pakai; dibatalkan saat digunakan atau kedaluwarsa
 - Batas laju: 3 pengiriman OTP per jendela 10 menit per identitas
+- Kanal pengiriman: SMS atau WhatsApp, dipilih pengguna. Keduanya mengirim kredensial yang sama: pengiriman baru di salah satu kanal membatalkan OTP sebelumnya, batas laju dihitung gabungan, dan tipe faktor tetap `SMS_OTP`
 
 **FR-MFA-005: Pendaftaran FIDO2/WebAuthn**
 - Mengikuti spesifikasi W3C WebAuthn Level 2
@@ -576,7 +583,7 @@ Pemanggilan API dengan Access Token diverifikasi di API Gateway dan **tidak** me
 
 - Client me-refresh sebelum Access Token kedaluwarsa, pada ±80% masa berlakunya (default: menit ke-12), bukan menunggu Access Token kedaluwarsa atau respons `ERR-TOKEN-004`.
 - Refresh proaktif hanya dilakukan bila ada aktivitas pengguna (input/navigasi UI) sejak refresh terakhir. Bila tidak ada aktivitas, client tidak me-refresh sehingga sesi berakhir oleh idle timeout sebagaimana mestinya; timer atau polling di latar belakang tidak boleh dihitung sebagai aktivitas.
-- Ketentuan ini berlaku untuk SPA Corporate Portal dan SPA Bank Administration Portal. Pada Mobile Approval, refresh dilakukan setiap kali app lock dibuka (FR-SESSION-006) dan secara proaktif selama aplikasi berada di foreground. Dengan idle timeout 24 jam, approver cukup membuka aplikasi sekali sehari agar sesinya tetap hidup.
+- Pada portal web, refresh dilakukan oleh BFF (Next.js untuk Corporate Portal, Laravel untuk Bank Administration Portal). Halaman di peramban hanya mendeteksi aktivitas pengguna dan memanggil BFF; halaman tidak pernah menerima token (§16.7). Pada Mobile Approval, refresh dilakukan setiap kali app lock dibuka (FR-SESSION-006) dan secara proaktif selama aplikasi berada di foreground. Dengan idle timeout 24 jam, approver cukup membuka aplikasi sekali sehari agar sesinya tetap hidup.
 
 **FR-SESSION-006: App Lock Mobile Approval (PIN & Biometrik)**
 App lock menggantikan login ulang yang sering pada Mobile Approval; app lock **tidak** menggantikan MFA, yang tetap wajib pada setiap login penuh.
@@ -667,6 +674,7 @@ Opak, acak kriptografis (minimum 32 byte). Hanya hash SHA-256 yang disimpan di s
 
 **FR-TOKEN-004: Rotasi Refresh Token**
 Saat penukaran: validasi token, validasi sesi, tandai token lama sebagai `USED`, bangkitkan token baru, terbitkan Access Token baru.
+**Identitas client:** untuk portal web, diambil dari SPIFFE ID BFF seperti saat login (FR-LOGIN-001a), bukan dari body request. Mobile Approval mengirim `client_id`, dengan batasan BR-013.
 **Deteksi penggunaan ulang:** Jika token berstatus `USED` dikirimkan, cabut seluruh token family dan sesi terkait. Memancarkan `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Pencabutan Token**
@@ -677,6 +685,14 @@ Endpoint RFC 7662. Resource server mengirimkan token; menerima status aktif dan 
 
 **FR-TOKEN-007: Endpoint JWKS** *(Fase 2)*
 Mempublikasikan kunci publik penandatanganan di `/.well-known/jwks.json` (RFC 7517). Tidak tersedia pada Fase 1 karena HS256 tidak memiliki kunci publik.
+
+## 8.7 Aturan Bisnis
+
+**BR-003: MFA Wajib untuk Bank Administrator**
+MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat kebijakan.
+
+**BR-013: Batasan Penggunaan `client_id`**
+`client_id` yang diklaim sendiri hanya boleh dipakai untuk kebutuhan non-keamanan: kebijakan TTL Refresh Token, label `aud`, dan audit. Nilai ini tidak pernah menjadi penentu tunggal keputusan MFA wajib atau kebijakan sesi.
 
 ---
 
@@ -873,7 +889,7 @@ Modul Autentikasi **tidak lagi menganut pendekatan gRPC-first**. Pemilihan trans
 | Bidirectional streaming (banyak ↔ banyak) | gRPC | Kedua pihak mengirim pesan secara independen di atas satu stream. |
 
 **Aturan keputusan:**
-1. Kebutuhan yang dikonsumsi BFF Corporate Portal, Bank Administration Portal (langsung dari peramban via API Gateway internal), aplikasi mobile, atau lalu lintas dari API Gateway dan dapat dipenuhi dengan satu request dan satu response **wajib** diekspos sebagai REST.
+1. Kebutuhan yang dikonsumsi BFF Corporate Portal, BFF Bank Administration Portal, aplikasi mobile, atau lalu lintas dari API Gateway dan dapat dipenuhi dengan satu request dan satu response **wajib** diekspos sebagai REST.
 2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain **wajib** diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; keduanya dilayani oleh use case yang sama.
 3. gRPC streaming dipakai bila kebutuhan secara inheren memerlukan salah satu dari tiga pola streaming di atas, siapa pun konsumennya (selama berada di dalam mesh). Polling REST berinterval pendek yang membebani sistem merupakan sinyal bahwa kebutuhan tersebut sebaiknya dipindah ke server streaming.
 
@@ -901,7 +917,7 @@ Ketentuan delivery:
 1. **Delivery tipis** — `delivery/http` dan `delivery/grpc` hanya memetakan request ke input use case (lewat `validator` dan `mapper`) dan hasilnya kembali ke response. Tidak ada logika bisnis di delivery.
 2. **Kontrak terversi** — REST terversi di path (`/api/v1/...`); perubahan yang tidak kompatibel dirilis di `/api/v2`. Package Protobuf memakai penamaan `probopass.auth.v1`; perubahan yang tidak kompatibel dirilis di package versi baru (`probopass.auth.v2`). CI menjalankan lint dan deteksi breaking change untuk keduanya (`buf lint`/`buf breaking` untuk `.proto`, lint dan diff OpenAPI untuk `openapi.yaml`).
 3. **Pemisahan service unary dan streaming** — RPC unary antar service ditempatkan pada `service` Protobuf tersendiri (mis. `probopass.auth.v1.InternalAuthService`), terpisah dari `service` streaming. Pemisahan ini memudahkan penegakan otorisasi per kelompok pemanggil (lihat §10.5.4).
-4. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi: BFF Corporate Portal, API Gateway (termasuk introspeksi token), dan API Gateway internal (Bank Administration Portal). Port gRPC unary hanya melayani service backend dalam allowlist. SPIFFE ID BFF ditolak di port gRPC unary, dan SPIFFE ID service backend ditolak di port REST (lihat §10.5.4). Keduanya ditegakkan `AuthorizationPolicy` Istio per port dan diperiksa ulang di aplikasi (defense in depth).
+4. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi: BFF Corporate Portal, BFF Bank Administration Portal, API Gateway (termasuk introspeksi token), dan API Gateway internal (panggilan terautentikasi Bank Administration Portal). Port gRPC unary hanya melayani service backend dalam allowlist. SPIFFE ID BFF ditolak di port gRPC unary, dan SPIFFE ID service backend ditolak di port REST (lihat §10.5.4). Keduanya ditegakkan `AuthorizationPolicy` Istio per port dan diperiksa ulang di aplikasi (defense in depth).
 5. **Port terpisah, server gRPC opsional** — port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port. REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
 6. **Kode hasil generate dipublikasikan** — stub gRPC (Go) dan type serta interface server REST hasil `oapi-codegen` dipublikasikan lewat module `probopass`, agar service tidak perlu men-generate ulang. Tidak ada client REST yang dipublikasikan untuk service backend, karena REST antar service tidak diizinkan.
 7. **Kontrak respons seragam** — respons REST dirender oleh renderer HTTP `kingler`: envelope sukses (`code` dan `code_client` bernilai `"00"`, `title` dan `detail` dari katalog kode respons, payload di `data`, `{}` bila tanpa payload) dan dokumen RFC 7807 untuk galat. Message gRPC hanya memuat payload; galat gRPC membawa kode bisnis di `ErrorInfo`. Seluruh field skalar pada kontrak bertipe `string` (lihat §11).
@@ -915,25 +931,38 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 | Unary (antar service) | `ForceLogout` | Fraud Context | Perintah logout paksa atas seluruh sesi principal ketika terdeteksi fraud (command masuk dari Fraud, lihat §6) |
 | Unary (antar service) | `LockAccount` | Fraud Context | Penguncian akun atas instruksi Fraud Context |
 | Unary (antar service) | `GetSessionContext` | Service domain backend | Mengambil konteks sesi (principal, AAL, metode autentikasi) untuk keputusan otorisasi di service lain |
-| Server streaming | `WatchSessionRevocations` | BFF, API Gateway | Mendorong notifikasi pencabutan sesi/token (logout paksa dari Fraud Context, pencabutan oleh pengguna) secara real-time tanpa polling |
-| Server streaming | `WatchMfaChallenge` | BFF Corporate Portal | Menunggu hasil persetujuan push MFA dari aplikasi Mobile Approval tanpa long-polling |
-| Client streaming | `BulkRevokeSessions` | Ditunda — belum ada konsumen pada Fase 1 | Mengunggah daftar sesi/pengguna dalam jumlah besar untuk dicabut, dibalas satu ringkasan hasil. Peramban tidak dapat membuka gRPC client streaming dan Bank Administration Portal belum memakai BFF, sehingga RPC ini baru diimplementasikan bersama F-012 |
+| Server streaming | `WatchSessionRevocations` | Service konsumen stream (Fase 2, F-013), API Gateway | Mendorong notifikasi pencabutan sesi/token (logout paksa dari Fraud Context, pencabutan oleh pengguna) secara real-time tanpa polling |
+| Server streaming | `WatchMfaChallenge` | Service konsumen stream (Fase 2, F-013) | Menunggu hasil persetujuan push MFA dari aplikasi Mobile Approval tanpa long-polling |
+| Client streaming | `BulkRevokeSessions` | Ditunda — belum ada konsumen pada Fase 1 | Mengunggah daftar sesi/pengguna dalam jumlah besar untuk dicabut, dibalas satu ringkasan hasil. Diimplementasikan saat Bank Administration Portal membutuhkan pencabutan massal; konsumennya BFF portal tersebut |
 | Bidirectional streaming | `ValidateTokens` | API Gateway | Kanal validasi/introspeksi token berlatensi rendah yang berumur panjang, mengurangi overhead per-request |
 
 ### 10.5.4 Keamanan dan Penanganan Galat Transport
 
 - **Hanya internal mesh** — endpoint gRPC tidak diekspos ke internet maupun aplikasi mobile. Identitas pemanggil dibuktikan lewat mTLS peer identity (SPIFFE ID) Istio dan ditegakkan `AuthorizationPolicy`, sama seperti endpoint login BFF di §11.1.
-- **Otorisasi per kelompok pemanggil** — `service` unary antar service hanya mengizinkan SPIFFE ID service backend dalam allowlist; SPIFFE ID BFF ditolak. `service` streaming mengizinkan konsumen yang tercantum pada §10.5.3, termasuk BFF.
-- **Penolakan REST antar service** — REST antar service backend tidak diizinkan dan ditolak berlapis: (1) `AuthorizationPolicy` Istio pada port REST hanya mengizinkan SPIFFE ID BFF Corporate Portal, API Gateway, dan API Gateway internal (default deny; pemanggil lain mendapat HTTP 403 dari Envoy); (2) middleware HTTP `kingler` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (sidecar dikonfigurasi `forwardClientCertDetails: SANITIZE_SET`) dan menolak pemanggil di luar allowlist, termasuk bila header tidak ada, dengan HTTP 403 dan `ERR-ACCESS-001`; (3) penolakan dicatat di metrik dan log beserta SPIFFE ID pemanggil, dan di-alert; (4) tidak ada client REST antar service yang disediakan, sehingga kebutuhan service backend diarahkan ke `InternalAuthService`. Allowlist disimpan di satu konfigurasi yang dipakai untuk men-generate `AuthorizationPolicy` dan dibaca middleware, agar keduanya tidak menyimpang.
-- **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons berdasarkan `code` (lihat §11 Katalog Kode Respons). Di REST, data tambahan dirender di dalam objek `data`. Di sisi pemanggil antar service, koneksi gRPC keluar dipasangi interceptor `ClientAppError` (`kingler`), sehingga error upstream diterima sebagai `apperror` yang sama: error bisnis tetap membawa `code`, `code_client`, dan data tambahannya, sedangkan kegagalan transport dan error sistem upstream menjadi `ERR-SYSTEM-001`. Adapter pemanggil memutuskan secara eksplisit apakah meneruskan kode upstream ke kliennya atau memetakannya ke kode sendiri; cakupan lookup katalog selalu memakai RPC milik service pemanggil. Sukses tidak membawa response code lewat gRPC: `err == nil` berarti sukses. `trace_id` pada REST berasal dari trace OpenTelemetry aktif (atau header `X-Request-Id`); pemanggil gRPC memperoleh konteks trace lewat propagasi OpenTelemetry standar. Katalog error tetap mengacu FRD §13.
+- **Otorisasi per kelompok pemanggil** — `service` unary antar service hanya mengizinkan SPIFFE ID service backend dalam allowlist; SPIFFE ID BFF ditolak. `service` streaming hanya mengizinkan konsumen yang tercantum pada §10.5.3 untuk tiap RPC; BFF tidak mengonsumsi `WatchSessionRevocations` maupun `WatchMfaChallenge`.
+- **Penolakan REST antar service** — REST antar service backend tidak diizinkan dan ditolak berlapis: (1) `AuthorizationPolicy` Istio pada port REST hanya mengizinkan SPIFFE ID BFF Corporate Portal, BFF Bank Administration Portal, API Gateway, dan API Gateway internal (default deny; pemanggil lain mendapat HTTP 403 dari Envoy); (2) middleware HTTP `kingler` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (sidecar dikonfigurasi `forwardClientCertDetails: SANITIZE_SET`) dan menolak pemanggil di luar allowlist, termasuk bila header tidak ada, dengan HTTP 403 dan `ERR-ACCESS-001`; (3) penolakan dicatat di metrik dan log beserta SPIFFE ID pemanggil, dan di-alert; (4) tidak ada client REST antar service yang disediakan, sehingga kebutuhan service backend diarahkan ke `InternalAuthService`. Allowlist disimpan di satu konfigurasi yang dipakai untuk men-generate `AuthorizationPolicy` dan dibaca middleware, agar keduanya tidak menyimpang.
+- **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons berdasarkan `code` (lihat §11 Katalog Kode Respons). Di REST, data tambahan dirender di dalam objek `data`. Di sisi pemanggil antar service, koneksi gRPC keluar dipasangi interceptor `ClientAppError` (`kingler`), sehingga error upstream diterima sebagai `apperror` yang sama: error bisnis tetap membawa `code`, `code_client`, dan data tambahannya, sedangkan kegagalan transport dan error sistem upstream menjadi `ERR-SYSTEM-001`. Adapter pemanggil memutuskan secara eksplisit apakah meneruskan kode upstream ke kliennya atau memetakannya ke kode sendiri; cakupan lookup katalog selalu memakai RPC milik service pemanggil. Sukses tidak membawa response code lewat gRPC: `err == nil` berarti sukses. `trace_id` pada REST berasal dari trace OpenTelemetry aktif (atau header `X-Request-Id`); pemanggil gRPC memperoleh konteks trace lewat propagasi OpenTelemetry standar. Katalog error lengkap belum ditulis (§11).
 - **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi rolling deployment maupun menghabiskan resource pod.
 - **Observabilitas** — interceptor gRPC dan middleware HTTP OpenTelemetry dipasang untuk seluruh RPC dan endpoint; metrik per stream (durasi, jumlah pesan, alasan penutupan) dicatat terpisah dari metrik REST.
+
+**Allowlist port REST** (satu sumber yang dimaksud di atas):
+
+```yaml
+server:
+  rest_callers:
+    - spiffe://cluster.local/ns/corporate-portal/sa/bff   # BFF Corporate Portal (Next.js)
+    - spiffe://cluster.local/ns/bank-admin/sa/bff         # BFF Bank Administration Portal (Laravel)
+    - spiffe://cluster.local/ns/gateway-internal/sa/kong  # API Gateway internal
+    # API Gateway publik (Kong): tambahkan SPIFFE ID-nya saat deployment
+```
+
+Kebijakan per endpoint di §11.1 berlaku di atas daftar ini.
 
 ---
 
 # 11. Desain REST API
 
-REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), `ERR-ACCESS-001` (403, pemanggil di luar allowlist port REST, §10.5.4), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code`, `code_client`, `title`, dan `detail` di level atas; saat sukses `code` dan `code_client` bernilai `"00"` dan payload ada di dalam objek `data` (lihat Respons Sukses Standar). Seluruh respons sukses memakai HTTP 200; tidak ada respons 204 No Content. Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli. Seluruh field skalar pada request dan response bertipe string: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string. Lihat FRD §13 untuk katalog error lengkap dan §13.9 untuk katalog `code_client` (draf).
+REST adalah transport utama untuk seluruh operasi unary modul ini dan satu-satunya transport unary yang boleh dipakai BFF (lihat §10.5); kontrak gRPC hanya ada untuk unary antar service backend dan kebutuhan streaming. Seluruh API: JSON, diversikan di bawah `/api/v1/auth`, wajib HTTPS. Galat mengikuti RFC 7807, minus field `status`. Status HTTP transport adalah 200 untuk seluruh error bisnis (kredensial tidak valid, akun tidak ditemukan, akun terkunci, body request tidak valid, dll.); hanya `ERR-SESSION-002`/`ERR-TOKEN-004` (diverifikasi lewat introspeksi token di API gateway), `ERR-ACCESS-001` (403, pemanggil di luar allowlist port REST, §10.5.4), keluarga rate-limit 429, dan error sistem 5xx yang tetap memakai status HTTP asli. Setiap body response — sukses maupun galat — selalu membawa field `code`, `code_client`, `title`, dan `detail` di level atas; saat sukses `code` dan `code_client` bernilai `"00"` dan payload ada di dalam objek `data` (lihat Respons Sukses Standar). Seluruh respons sukses memakai HTTP 200; tidak ada respons 204 No Content. Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli. Seluruh field skalar pada request dan response bertipe string: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string. Katalog error dan `code_client` yang lengkap belum ditulis; sampai saat itu, kode yang berlaku adalah yang tercantum pada tiap endpoint di bagian ini.
 
 ## Respons Galat Standar
 
@@ -984,13 +1013,15 @@ Contoh untuk error bisnis (HTTP 200 — kredensial tidak valid):
 
 ## 11.1 API Login
 
-Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil, masing-masing dengan mekanisme berbeda untuk membuktikan identitas client (lihat FRD FR-LOGIN-001 & FR-LOGIN-001a):
+Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil, masing-masing dengan mekanisme berbeda untuk membuktikan identitas client (lihat FR-LOGIN-001 & FR-LOGIN-001a):
 
 | Endpoint | Pemanggil | Identitas client dibuktikan via |
 |---|---|---|
-| `POST /api/v1/auth/login` | BFF Corporate Portal (service Go, satu mesh dengan Auth Service) | mTLS peer identity (SPIFFE ID) Istio, ditegakkan `AuthorizationPolicy`. Tidak menerima field `client_id`. |
-| `POST /api/v1/auth/admin/login` | SPA Bank Administration Portal di peramban, langsung tanpa BFF, melalui API Gateway internal yang hanya dapat dijangkau dari VPN | Batas jaringan: hanya API Gateway internal yang merutekan endpoint ini, dan Auth Service hanya menerimanya dari SPIFFE ID gateway internal (`AuthorizationPolicy`). Aplikasi pemanggil **tidak** dibuktikan secara kriptografis. Tidak menerima field `client_id`. Tidak menerima `company_code` — resolusi selalu di realm internal bank. |
-| `POST /api/v1/auth/mobile/login` | Aplikasi Mobile Approval (native, di luar mesh) | Field `client_id` yang diklaim sendiri — **tidak terautentikasi**. Lihat FRD BR-013 untuk batasan penggunaannya. |
+| `POST /api/v1/auth/login` | BFF Corporate Portal (server Next.js, satu mesh dengan Auth Service) | mTLS peer identity (SPIFFE ID) Istio, ditegakkan `AuthorizationPolicy`. Tidak menerima field `client_id`. |
+| `POST /api/v1/auth/admin/login` | BFF Bank Administration Portal (Laravel, satu mesh dengan Auth Service); portal hanya dapat dijangkau dari VPN | mTLS peer identity (SPIFFE ID) Istio, ditegakkan `AuthorizationPolicy`. Tidak menerima field `client_id`. Tidak menerima `company_code` — resolusi selalu di realm internal bank. |
+| `POST /api/v1/auth/mobile/login` | Aplikasi Mobile Approval (native, di luar mesh) | Field `client_id` yang diklaim sendiri — **tidak terautentikasi**. Lihat BR-013 untuk batasan penggunaannya. |
+
+**IP client:** setiap pemanggil port REST wajib mengirim IP pengguna akhir di header `X-Client-IP` sesuai aturan §16.9. IP inilah yang dipakai untuk rate limit, audit, dan sinyal risiko.
 
 ### POST /api/v1/auth/login
 
@@ -1051,7 +1082,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 **Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` (string kosong untuk `PERMANENT`) di dalam `data`. Kata sandi salah pada akun terkunci tetap `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit (menyertakan `retry_after`, dalam detik).
 
-**Verifikasi caller (mesh):** Endpoint ini hanya menerima request dari BFF Corporate Portal — ditegakkan Istio `AuthorizationPolicy` berdasar SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), bukan dari isi body. Request dari peer lain ditolak mesh sebelum mencapai Auth Service. Identitas peer yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FRD FR-LOGIN-001a.
+**Verifikasi caller (mesh):** Endpoint ini hanya menerima request dari BFF Corporate Portal (server Next.js) — ditegakkan Istio `AuthorizationPolicy` berdasar SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), bukan dari isi body. Request dari peer lain ditolak mesh sebelum mencapai Auth Service. Identitas peer yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FR-LOGIN-001a.
 
 ### POST /api/v1/auth/admin/login
 
@@ -1077,13 +1108,13 @@ Tidak ada field `company_code`. Bank Administrator tidak dimiliki korporasi mana
 **Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` di dalam `data`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit.
 
-**Catatan MFA:** Untuk identity Bank Administrator, MFA selalu wajib (BR-003) — baik karena identity itu sendiri berstatus Bank Administrator di Identity Context, maupun karena request masuk lewat endpoint ini. Keduanya sengaja redundan (defense-in-depth, FRD BR-013), bukan salah satunya dianggap cukup sendirian.
+**Catatan MFA:** Untuk identity Bank Administrator, MFA selalu wajib (BR-003) — baik karena identity itu sendiri berstatus Bank Administrator di Identity Context, maupun karena request masuk lewat endpoint ini. Keduanya sengaja redundan (defense-in-depth, BR-013), bukan salah satunya dianggap cukup sendirian.
 
-**Verifikasi caller (jaringan, Fase 1 tanpa BFF):** Bank Administration Portal adalah SPA yang memanggil endpoint ini langsung dari peramban melalui API Gateway internal (instance Kong terpisah yang hanya terpasang di jaringan internal dan menerapkan allowlist IP rentang VPN). API Gateway publik tidak merutekan `/api/v1/auth/admin/*`. Di sisi mesh, `AuthorizationPolicy` hanya mengizinkan SPIFFE ID gateway internal (mis. `spiffe://cluster.local/ns/gateway-internal/sa/kong`) untuk endpoint ini. Klaim `aud` dan kebijakan sesi Bank Administrator ditentukan dari endpoint ini plus identitas gateway internal tersebut. Gateway internal memegang peran yang sama dengan API Gateway publik, termasuk sebagai verifier JWT (§16.3).
+**Verifikasi caller (mesh):** Endpoint ini hanya menerima request dari BFF Bank Administration Portal (Laravel) — ditegakkan Istio `AuthorizationPolicy` berdasar SPIFFE ID (`spiffe://cluster.local/ns/bank-admin/sa/bff`). Klaim `aud` dan kebijakan sesi Bank Administrator ditentukan dari identitas tersebut. Tidak ada API Gateway, publik maupun internal, yang merutekan `/api/v1/auth/admin/login`. Panggilan API terautentikasi dari BFF melewati API Gateway internal, yang tetap berperan sebagai verifier JWT (§16.3).
 
-Mekanisme ini membuktikan request berasal dari jaringan internal, **bukan** bahwa aplikasinya Bank Administration Portal yang sah. Karena itu MFA wajib di atas menjadi kontrol utama. Bila portal perlu diakses dari luar VPN, BFF wajib ditambahkan terlebih dahulu (F-012).
+**Batas jaringan:** Portal tetap hanya dapat diakses dari jaringan internal (VPN). Pembatasan ini dan MFA wajib di atas berlaku sebagai tambahan atas verifikasi caller.
 
-**Penyimpanan token di peramban:** Tanpa BFF, Access Token dan Refresh Token dipegang SPA. Access Token hanya disimpan di memori, tidak di `localStorage`/`sessionStorage`. Cara penyimpanan Refresh Token (body response seperti sekarang, atau cookie `HttpOnly; Secure; SameSite=Strict` yang di-set gateway internal) masih keputusan terbuka.
+**Penyimpanan token:** Access Token dan Refresh Token disimpan di sesi sisi server Laravel dan tidak pernah dikirim ke peramban (§16.7).
 
 ### POST /api/v1/auth/mobile/login
 
@@ -1104,7 +1135,7 @@ Mekanisme ini membuktikan request berasal dari jaringan internal, **bukan** bahw
 }
 ```
 
-Response sama seperti `/auth/login`. `client_id` di sini **tidak terautentikasi** — cuma dipakai untuk kebutuhan non-keamanan (kebijakan TTL refresh token, label `aud`, audit) dan bukan penentu tunggal keputusan MFA-wajib/kebijakan sesi (FRD BR-013). Kandidat pengerasan lebih lanjut: PKCE atau app attestation (§16.1).
+Response sama seperti `/auth/login`. `client_id` di sini **tidak terautentikasi** — cuma dipakai untuk kebutuhan non-keamanan (kebijakan TTL refresh token, label `aud`, audit) dan bukan penentu tunggal keputusan MFA-wajib/kebijakan sesi (BR-013). Kandidat pengerasan lebih lanjut: PKCE atau app attestation (§16.1).
 
 ### POST /api/v1/auth/mfa/otp/sms
 
@@ -1138,7 +1169,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 **Response 200 (code: ERR-MFA-011):** Tidak ada nomor telepon terdaftar; channel OTP tidak tersedia.
 **Response 429 (code: ERR-MFA-008):** Terlalu banyak permintaan OTP (limit dihitung gabungan dengan `/mfa/otp/sms`).
 
-**Catatan `/mfa/otp/sms` dan `/mfa/otp/wa`:** Kedua endpoint mengirim kode OTP yang **sama** (satu kredensial, dua kanal pengiriman) — memicu salah satunya akan menggantikan OTP pending dari kanal lainnya (hanya kode yang paling terakhir dikirim yang valid), dan rate limit "maksimal 3x per 10 menit" (`ERR-MFA-008`) dihitung gabungan lintas kedua endpoint per `identity_id`, supaya user tidak bisa mem-bypass limit dengan bergantian kanal. Saat verifikasi, `factor_type` yang dikirim ke `/mfa/verify` tetap `SMS_OTP` untuk kedua kanal — kanal pengiriman transparan terhadap proses verifikasi (lihat FRD FR-MFA-ENROLL-007).
+**Catatan `/mfa/otp/sms` dan `/mfa/otp/wa`:** Kedua endpoint mengirim kode OTP yang **sama** (satu kredensial, dua kanal pengiriman) — memicu salah satunya akan menggantikan OTP pending dari kanal lainnya (hanya kode yang paling terakhir dikirim yang valid), dan rate limit "maksimal 3x per 10 menit" (`ERR-MFA-008`) dihitung gabungan lintas kedua endpoint per `identity_id`, supaya user tidak bisa mem-bypass limit dengan bergantian kanal. Saat verifikasi, `factor_type` yang dikirim ke `/mfa/verify` tetap `SMS_OTP` untuk kedua kanal — kanal pengiriman transparan terhadap proses verifikasi (lihat FR-MFA-004).
 
 ### POST /api/v1/auth/mfa/verify
 
@@ -1167,7 +1198,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 
 ### POST /api/v1/auth/token/refresh
 
-**Request (dari BFF Corporate Portal, atau SPA Bank Administration Portal via API Gateway internal):** `{ "refresh_token": "..." }` — identitas client diambil dari mTLS peer identity yang sama seperti saat login (SPIFFE ID BFF, atau SPIFFE ID gateway internal untuk Bank Administration Portal), bukan field body (FRD FR-TOKEN-005).
+**Request (dari BFF Corporate Portal atau BFF Bank Administration Portal):** `{ "refresh_token": "..." }` — identitas client diambil dari mTLS peer identity yang sama seperti saat login (SPIFFE ID masing-masing BFF), bukan field body (FR-TOKEN-004).
 **Request (dari Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Respons sukses standar dengan `data` berisi access token baru + refresh token baru.
 **Response 200 (code: ERR-TOKEN-003, penggunaan ulang terdeteksi):** Seluruh sesi dicabut; pesan galat menunjukkan adanya anomali keamanan; `code_client: "05"` (klien wajib membersihkan sesi dan redirect ke login).
@@ -1969,7 +2000,7 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant U as Pengguna
-    participant AP as API Gateway
+    participant BFF as BFF Portal Web (Next.js / Laravel)
     participant AS as Auth Service
     participant CR as Credentials DB
     participant ID as Identity Context
@@ -1977,9 +2008,9 @@ sequenceDiagram
     participant RD as Redis
     participant KB as Kafka (Outbox)
 
-    U->>AP: POST /auth/login {company_code, username, password, device_fp}
-    AP->>AS: Teruskan permintaan (rate limit diperiksa di gateway)
-    AS->>AS: Normalisasi company_code (realm sudah ditentukan oleh endpoint yang dipanggil + identitas peer mTLS, bukan lagi client_id — lihat FRD FR-LOGIN-001a)
+    U->>BFF: Login {company_code, username, password, device_fp}
+    BFF->>AS: POST /auth/login (mTLS, X-Client-IP)
+    AS->>AS: Normalisasi company_code (realm sudah ditentukan oleh endpoint yang dipanggil + identitas peer mTLS, bukan lagi client_id — lihat FR-LOGIN-001a)
     AS->>RD: Periksa rate limit untuk IP + company_code + username
     RD-->>AS: OK
     AS->>ID: resolveIdentity(company_code, username) melalui ACL
@@ -1987,8 +2018,8 @@ sequenceDiagram
         ID-->>AS: NOT_FOUND
         AS->>AS: Jalankan verifikasi hash tiruan (waktu respons konstan)
         AS->>KB: Publikasikan LoginFailed (outbox, identity_id null)
-        AS-->>AP: 200 (ERR-LOGIN-001)
-        AP-->>U: 200 (ERR-LOGIN-001)
+        AS-->>BFF: 200 (ERR-LOGIN-001)
+        BFF-->>U: 200 (ERR-LOGIN-001)
     else Ter-resolve
         ID-->>AS: identity_id
     end
@@ -2000,77 +2031,86 @@ sequenceDiagram
             AS->>CR: Naikkan failed_attempt_count
         end
         AS->>KB: Publikasikan LoginFailed (outbox)
-        AS-->>AP: 200 (ERR-LOGIN-001)
-        AP-->>U: 200 (ERR-LOGIN-001)
+        AS-->>BFF: 200 (ERR-LOGIN-001)
+        BFF-->>U: 200 (ERR-LOGIN-001)
     else Kata sandi valid tetapi akun terkunci
-        AS-->>AP: 200 (ERR-LOGIN-003, lockout_type, locked_until)
-        AP-->>U: 200 (ERR-LOGIN-003)
+        AS-->>BFF: 200 (ERR-LOGIN-003, lockout_type, locked_until)
+        BFF-->>U: 200 (ERR-LOGIN-003)
     else Kata sandi valid
         AS->>AS: Evaluasi sidik jari perangkat
         AS->>SD: Buat AuthenticationSession
         AS->>SD: Buat RefreshTokenFamily + RefreshToken
         AS->>AS: Tanda tangani Access Token (JWT, HS256 Fase 1 / RS256 Fase 2)
         AS->>KB: Publikasikan LoginSucceeded + SessionCreated + RefreshTokenIssued (outbox)
-        AS-->>AP: 200 {access_token, refresh_token, session_id}
-        AP-->>U: 200 OK
+        AS-->>BFF: 200 {access_token, refresh_token, session_id}
+        BFF->>BFF: Buat sesi BFF (session ID baru, token disimpan di Redis)
+        BFF-->>U: 200 OK + Set-Cookie session ID (tanpa token)
     end
 ```
+
+**Catatan:** Diagram menggambarkan portal web. Peramban memanggil BFF portalnya, lalu BFF memanggil Auth Service langsung lewat mesh tanpa melewati API Gateway (FR-LOGIN-001a). Corporate Portal memakai `/auth/login`; Bank Administration Portal memakai `/auth/admin/login` tanpa `company_code`, dan di sana MFA selalu wajib (§15.2). Mobile Approval memanggil `/auth/mobile/login` lewat API Gateway dan menerima token sendiri.
 
 ## 15.2 Login dengan MFA (TOTP)
 
 ```mermaid
 sequenceDiagram
     participant U as Pengguna
-    participant AP as API Gateway
+    participant BFF as BFF Portal Web (Next.js / Laravel)
     participant AS as Auth Service
     participant CR as Credentials DB
     participant MFA as MFA Store
     participant RD as Redis
     participant KB as Kafka
 
-    U->>AP: POST /auth/login {company_code, username, password}
-    AP->>AS: Teruskan permintaan
+    U->>BFF: Login {company_code, username, password}
+    BFF->>AS: POST /auth/login (mTLS, X-Client-IP)
     AS->>AS: Resolve (company_code, username) -> identity_id melalui ACL
     AS->>CR: Verifikasi kata sandi
     CR-->>AS: Valid
     AS->>MFA: Periksa faktor MFA aktif
     MFA-->>AS: Faktor TOTP aktif
     AS->>RD: Simpan state sesi MFA (TTL=10 menit)
-    AS-->>AP: 200 {MFA_REQUIRED, mfa_session_token}
-    AP-->>U: Minta kode TOTP
+    AS-->>BFF: 200 {MFA_REQUIRED, mfa_session_token}
+    BFF-->>U: Minta kode TOTP
 
-    U->>AP: POST /auth/mfa/verify {mfa_session_token, TOTP, code}
-    AP->>AS: Teruskan permintaan
+    U->>BFF: MFA {mfa_session_token, TOTP, code}
+    BFF->>AS: POST /auth/mfa/verify (mTLS, X-Client-IP)
     AS->>RD: Ambil state sesi MFA
     RD-->>AS: Valid (identity_id, factor_id)
     AS->>MFA: Ambil secret faktor TOTP
     MFA-->>AS: Secret terenkripsi
-    AS->>AS: Dekripsi; hitung kode TOTP yang diharapkan (jendela ±1)
+    AS->>AS: Dekripsi, hitung kode TOTP yang diharapkan (jendela ±1)
     alt Kode tidak valid
         AS->>RD: Naikkan penghitung kegagalan MFA
-        AS-->>AP: 200 (ERR-MFA-001)
-        AP-->>U: 200 (ERR-MFA-001)
+        AS-->>BFF: 200 (ERR-MFA-001)
+        BFF-->>U: 200 (ERR-MFA-001)
     else Kode valid
         AS->>RD: Hapus state sesi MFA
         AS->>AS: Buat Sesi (AAL2), tanda tangani Access Token
         AS->>KB: Publikasikan LoginSucceeded (AAL2), SessionCreated
-        AS-->>AP: 200 {access_token, refresh_token, aal: AAL2}
-        AP-->>U: 200 OK
+        AS-->>BFF: 200 {access_token, refresh_token, aal: AAL2}
+        BFF->>BFF: Buat sesi BFF (session ID baru, token disimpan di Redis)
+        BFF-->>U: 200 OK + Set-Cookie session ID (tanpa token)
     end
 ```
+
+**Catatan:** Seperti §15.1, diagram menggambarkan portal web. Mobile Approval memanggil endpoint MFA yang sama lewat API Gateway dan menerima token sendiri.
 
 ## 15.3 Logout
 
 ```mermaid
 sequenceDiagram
     participant U as Pengguna
+    participant BFF as BFF Portal Web (Next.js / Laravel)
     participant AP as API Gateway
     participant AS as Auth Service
     participant SD as Session DB
     participant RD as Redis
     participant KB as Kafka
 
-    U->>AP: POST /auth/logout {refresh_token} [Bearer AT]
+    U->>BFF: Logout (cookie sesi)
+    BFF->>BFF: Ambil AT dan refresh_token dari sesi BFF
+    BFF->>AP: POST /auth/logout {refresh_token} [Bearer AT]
     AP->>AS: Teruskan (AT divalidasi di gateway)
     AS->>AS: Ekstrak session_id dan jti dari Access Token
     AS->>SD: Muat Sesi berdasarkan session_id
@@ -2080,36 +2120,43 @@ sequenceDiagram
     AS->>RD: Tambahkan jti ke daftar pencabutan (TTL = sisa masa berlaku AT)
     AS->>KB: Publikasikan SessionRevoked (outbox)
     AS-->>AP: 200 (00)
-    AP-->>U: 200 (00)
+    AP-->>BFF: 200 (00)
+    BFF->>BFF: Hapus sesi BFF, meskipun panggilan di atas gagal
+    BFF-->>U: Hapus cookie, arahkan ke login
 ```
+
+**Catatan:** Diagram menggambarkan portal web. Logout membawa Access Token, sehingga BFF memanggilnya lewat API Gateway yang memverifikasi JWT (§16.3). Mobile Approval memanggil API Gateway langsung dengan token miliknya dan menghapus token itu dari secure storage.
 
 ## 15.4 Penukaran Refresh Token
 
 ```mermaid
 sequenceDiagram
-    participant C as Klien
-    participant AP as API Gateway
+    participant U as Peramban
+    participant BFF as BFF Portal Web (Next.js / Laravel)
     participant AS as Auth Service
     participant SD as Session DB
     participant RD as Redis
     participant KB as Kafka
 
-    C->>AP: POST /auth/token/refresh {refresh_token}
-    AP->>AS: Teruskan
+    U->>BFF: Request dengan cookie sesi
+    BFF->>BFF: Access Token perlu di-refresh: ambil lock per sesi, baca ulang sesi
+    BFF->>AS: POST /auth/token/refresh {refresh_token} (mTLS, X-Client-IP)
     AS->>AS: Hash token yang dikirim (SHA-256)
     AS->>SD: Cari RefreshToken berdasarkan hash
     SD-->>AS: Catatan RefreshToken
 
     alt Token berstatus USED (penggunaan ulang terdeteksi)
-        AS->>SD: Tandai family sebagai COMPROMISED; cabut semua token
+        AS->>SD: Tandai family sebagai COMPROMISED, cabut semua token
         AS->>SD: Cabut sesi terkait
         AS->>RD: Bersihkan data sesi yang di-cache
         AS->>KB: Publikasikan RefreshTokenFamilyCompromised (outbox)
-        AS-->>AP: 200 (ERR-TOKEN-003)
-        AP-->>C: 200 (ERR-TOKEN-003)
+        AS-->>BFF: 200 (ERR-TOKEN-003)
+        BFF->>BFF: Hapus sesi BFF
+        BFF-->>U: Arahkan ke login
     else Token REVOKED atau EXPIRED
-        AS-->>AP: 200 (ERR-TOKEN-002)
-        AP-->>C: 200 (ERR-TOKEN-002)
+        AS-->>BFF: 200 (ERR-TOKEN-002)
+        BFF->>BFF: Hapus sesi BFF
+        BFF-->>U: Arahkan ke login
     else Token ACTIVE
         AS->>SD: Validasi sesi berstatus ACTIVE
         AS->>SD: Tandai token saat ini sebagai USED
@@ -2117,10 +2164,13 @@ sequenceDiagram
         AS->>SD: Perbarui last_activity_at sesi
         AS->>AS: Tanda tangani Access Token baru
         AS->>KB: Publikasikan RefreshTokenRotated (outbox)
-        AS-->>AP: 200 {access_token, refresh_token}
-        AP-->>C: 200 OK
+        AS-->>BFF: 200 {access_token, refresh_token}
+        BFF->>BFF: Perbarui token di sesi BFF, lepas lock
+        BFF-->>U: 200 OK (cookie tidak berubah)
     end
 ```
+
+**Catatan:** Diagram menggambarkan portal web. Pemicu refresh mengikuti FR-SESSION-005 dan aturan sesi BFF mengikuti §16.7. Mobile Approval mengirim `refresh_token` dan `client_id` lewat API Gateway dan menyimpan token baru sendiri (FR-SESSION-006).
 
 ## 15.5 Lupa Kata Sandi
 
@@ -2138,9 +2188,9 @@ sequenceDiagram
     AP->>AS: Teruskan permintaan
     AS->>ID: resolveIdentity(company_code, username) melalui ACL
     alt Identitas tidak ditemukan
-        AS->>AS: Catat percobaan; tanpa tindakan lanjutan
+        AS->>AS: Catat percobaan, tanpa tindakan lanjutan
     else Identitas ditemukan
-        AS->>CR: Bangkitkan token reset; simpan SHA-256(token) dengan TTL=60 menit
+        AS->>CR: Bangkitkan token reset, simpan SHA-256(token) dengan TTL=60 menit
         AS->>KB: Publikasikan PasswordResetRequested (outbox)
         KB->>NF: Event dikonsumsi
         NF->>AS: GET /internal/auth/password-reset-link/{token_id}
@@ -2175,7 +2225,7 @@ sequenceDiagram
             AS-->>AP: 200 (ERR-PWD-001..009)
             AP-->>U: 200 (ERR-PWD-001..009)
         else Kebijakan terpenuhi
-            AS->>CR: Perbarui hash kata sandi; tandai token terpakai; tambahkan yang lama ke riwayat
+            AS->>CR: Perbarui hash kata sandi, tandai token terpakai, tambahkan yang lama ke riwayat
             AS->>SD: Cabut seluruh sesi untuk identitas
             AS->>KB: Publikasikan PasswordResetCompleted + SessionRevoked (outbox)
             AS-->>AP: 200 (00)
@@ -2189,34 +2239,42 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant U as Pengguna
+    participant BFF as BFF Portal Web (Next.js / Laravel)
     participant AP as API Gateway
     participant AS as Auth Service
     participant CR as Credentials DB
     participant SD as Session DB
     participant KB as Kafka
 
-    U->>AP: POST /auth/password/change {current_password, new_password} [Bearer AT]
+    U->>BFF: Ubah kata sandi {current_password, new_password} (cookie sesi)
+    BFF->>BFF: Ambil AT dari sesi BFF (refresh dulu bila perlu, §15.4)
+    BFF->>AP: POST /auth/password/change {current_password, new_password} [Bearer AT]
     AP->>AS: Teruskan (AT divalidasi di gateway)
     AS->>AS: Ekstrak identity_id dari klaim AT
-    AS->>CR: Muat credential; verifikasi current_password
+    AS->>CR: Muat credential, verifikasi current_password
     alt Kata sandi saat ini tidak valid
         AS->>CR: Naikkan failed_attempt_count
         AS-->>AP: 200 (ERR-PWD-010)
-        AP-->>U: 200 (ERR-PWD-010)
+        AP-->>BFF: 200 (ERR-PWD-010)
+        BFF-->>U: 200 (ERR-PWD-010)
     else Valid
         AS->>AS: Validasi new_password (kebijakan + riwayat)
         alt Pelanggaran kebijakan
             AS-->>AP: 200 (ERR-PWD-001..009)
-            AP-->>U: 200 (ERR-PWD-001..009)
+            AP-->>BFF: 200 (ERR-PWD-001..009)
+            BFF-->>U: 200 (ERR-PWD-001..009)
         else Sesuai
-            AS->>CR: Perbarui hash; tambahkan yang lama ke riwayat
+            AS->>CR: Perbarui hash, tambahkan yang lama ke riwayat
             AS->>SD: Cabut seluruh sesi KECUALI sesi saat ini
             AS->>KB: Publikasikan PasswordChanged + SessionRevoked (outbox)
             AS-->>AP: 200 (00)
-            AP-->>U: 200 (00)
+            AP-->>BFF: 200 (00)
+            BFF-->>U: 200 (00)
         end
     end
 ```
+
+**Catatan:** Diagram menggambarkan portal web. Mobile Approval memanggil API Gateway langsung dengan Access Token miliknya.
 
 ## 15.8 Registrasi Perangkat (Otomatis, saat login)
 
@@ -2279,13 +2337,13 @@ sequenceDiagram
 | Grant Type | Digunakan Oleh | Catatan |
 |---|---|---|
 | Resource Owner Password Credentials (ROPC), client diautentikasi via mTLS mesh | BFF Corporate Portal (`/auth/login`) | Client menerima kata sandi mentah dari user-nya sendiri, tapi identitas BFF pemanggil diverifikasi Istio `AuthorizationPolicy` (FR-LOGIN-001a), bukan dari field `client_id` yang diklaim sendiri — lihat BR-013. Fase 1. |
-| Resource Owner Password Credentials (ROPC), client dibatasi jaringan | SPA Bank Administration Portal (`/auth/admin/login`, via API Gateway internal/VPN) | Peramban mengirim kata sandi langsung; aplikasi pemanggil tidak diautentikasi, hanya dibatasi ke jaringan internal (VPN + gateway internal). Dapat diterima karena MFA selalu wajib untuk Bank Administrator (BR-003). Fase 1, transisional — lihat F-012. |
+| Resource Owner Password Credentials (ROPC), client diautentikasi via mTLS mesh | BFF Bank Administration Portal (`/auth/admin/login`) | Sama seperti baris Corporate Portal: BFF Laravel diverifikasi Istio `AuthorizationPolicy`. MFA selalu wajib untuk Bank Administrator (BR-003), dan portal hanya dapat diakses dari VPN. Fase 1. |
 | Resource Owner Password Credentials (ROPC), client tidak terautentikasi | Mobile Approval (`/auth/mobile/login`) | Client menerima kata sandi mentah; app pemanggil cuma diidentifikasi dari `client_id` yang diklaim sendiri (belum ada autentikasi client). Fase 1, transisional — kandidat PKCE atau app attestation. |
-| Authorization Code + PKCE | Mobile (kandidat, Fase 2) | Menutup celah `client_id` tak-terautentikasi pada Mobile Approval; tidak diperlukan untuk Corporate Portal karena BFF-nya sudah terautentikasi lewat mesh. Bank Administration Portal ditangani lewat F-012, bukan PKCE. |
+| Authorization Code + PKCE | Mobile (kandidat, Fase 2) | Menutup celah `client_id` tak-terautentikasi pada Mobile Approval; tidak diperlukan untuk Corporate Portal dan Bank Administration Portal karena BFF keduanya sudah terautentikasi lewat mesh. |
 | Client Credentials | Akses API mesin-ke-mesin | Klien tingkat sistem; tanpa konteks pengguna |
 | Refresh Token | Semua klien | Perpanjangan masa berlaku token |
 
-**Trade-off:** baris ROPC yang dimediasi BFF sudah bisa diterima secara jangka panjang — autentikasi client di situ nyata (mTLS), bukan sekadar diasumsikan. Baris ROPC client-tak-terautentikasi (Mobile Approval) tetap trade-off transisional, dapat diterima hanya karena keputusan MFA-wajib dan kebijakan sesi tidak lagi bergantung pada `client_id` yang diklaim sendiri (BR-013); tetap perlu diperkuat (PKCE atau app attestation), bukan dibiarkan begitu saja. Baris ROPC Bank Administration Portal mengandalkan batas jaringan (VPN), bukan identitas aplikasi; ini cukup selama portal hanya dapat diakses dari jaringan internal, dan wajib ditinjau ulang (F-012) begitu syarat itu berubah.
+**Trade-off:** baris ROPC yang dimediasi BFF sudah bisa diterima secara jangka panjang — autentikasi client di situ nyata (mTLS), bukan sekadar diasumsikan. Baris ROPC client-tak-terautentikasi (Mobile Approval) tetap trade-off transisional, dapat diterima hanya karena keputusan MFA-wajib dan kebijakan sesi tidak lagi bergantung pada `client_id` yang diklaim sendiri (BR-013); tetap perlu diperkuat (PKCE atau app attestation), bukan dibiarkan begitu saja.
 
 ## 16.2 OpenID Connect (OIDC)
 
@@ -2342,14 +2400,22 @@ Vault bersifat cloud-agnostic. Menghindari kopling ke layanan rahasia milik peny
 
 ## 16.7 Cookie Aman
 
-Untuk klien berbasis peramban:
-- **Refresh Token:** cookie `HttpOnly` + `Secure` + `SameSite=Strict`
-  - `HttpOnly`: mencegah JS membaca RT (menghilangkan pencurian token via XSS)
-  - `Secure`: hanya melalui HTTPS
-  - `SameSite=Strict`: mencegah pengiriman RT berbasis CSRF
-- **Access Token:** Disimpan di memori (variabel JS), BUKAN di localStorage atau sessionStorage
+Kedua portal web memakai pola BFF: server Next.js untuk Corporate Portal dan Laravel untuk Bank Administration Portal. Peramban tidak pernah menerima Access Token maupun Refresh Token.
 
-**Trade-off:** Cookie HttpOnly berarti SPA tidak dapat menghapusnya secara programatis. Logout harus diprakarsai server. Trade-off ini dapat diterima demi manfaat keamanan.
+- **Peramban:** hanya memegang cookie berisi session ID BFF yang opaque dan acak secara kriptografis, dengan atribut `HttpOnly` + `Secure` + `SameSite=Strict`.
+  - `HttpOnly`: mencegah JS membaca session ID
+  - `Secure`: hanya melalui HTTPS
+  - `SameSite=Strict`: mencegah cookie terkirim pada request lintas situs
+- **BFF:** menyimpan Access Token dan Refresh Token di session store sisi server (Redis) dengan kunci session ID tersebut. Token tidak boleh muncul di `localStorage`, `sessionStorage`, props client component, atau response apa pun ke peramban.
+
+**Aturan sesi (kedua BFF):**
+1. Cookie hanya ditulis saat login (setelah MFA, bila diwajibkan) dan dihapus saat logout. Session ID baru selalu dibuat saat login. Di Next.js, keduanya dilakukan di Route Handler atau Server Action, karena Server Component tidak dapat menulis cookie saat render.
+2. Refresh token hanya memperbarui session store; cookie tidak berubah, sehingga refresh boleh terjadi saat render.
+3. Refresh diserialkan per sesi dengan distributed lock, dan sesi dibaca ulang setelah lock diperoleh. Tanpa ini, request paralel dapat memicu deteksi penggunaan ulang (FR-TOKEN-004).
+4. Umur cookie dan sesi yang tersimpan tidak pernah melewati `absolute_expires_at` sesi (FR-SESSION-002).
+5. Bila API Gateway menolak Access Token karena sudah dicabut, atau refresh gagal dengan `code_client: "05"`, BFF menghapus sesi dan mengarahkan pengguna ke login. Dengan cara inilah pencabutan sampai ke BFF pada Fase 1; notifikasi push menyusul di F-013.
+
+**Trade-off:** BFF menjadi stateful dan session store-nya menjadi aset sensitif yang harus dilindungi. XSS tidak lagi dapat mencuri token, tetapi masih dapat mengirim request dari peramban korban selama halaman terbuka, sehingga CSP dan output encoding tetap wajib.
 
 ## 16.8 Perlindungan CSRF
 
@@ -2373,6 +2439,14 @@ Untuk klien berbasis peramban:
 Penghitung sliding window berbasis Redis. Mengembalikan `429 Too Many Requests` dengan header `Retry-After`.
 
 **Isolasi tenant:** Setiap kunci rate limit dan lockout yang menyertakan pengenal pengguna harus mencakup `company_code`. Tanpa ini, penyerang yang menebak `username` umum (misalnya `admin`) dapat mengunci akun bernama sama di seluruh korporasi sekaligus — satu tenant dapat menyebabkan denial of service pada tenant lain.
+
+**IP client tepercaya:** Di belakang BFF, IP koneksi yang dilihat Auth Service adalah milik BFF, bukan pengguna. Karena itu setiap "IP" di dokumen ini (rate limit, `LoginAttempt`, catatan perangkat dan sesi, sinyal risiko) berarti IP pengguna akhir, yang diteruskan sebagai berikut:
+1. **Tepi:** ingress di depan tiap portal dan API Gateway membuang `X-Client-IP` dan `X-Forwarded-For` yang diterima dari luar, lalu mengisi IP dari koneksi sebenarnya. Bila ada load balancer di depannya, hanya rentang alamat load balancer yang dikonfigurasi yang dipercaya memberikan IP asli.
+2. **BFF:** mengambil IP pengguna hanya dari ingress-nya (di Laravel, `TrustProxies` dibatasi ke ingress, tidak pernah `*`) dan mengirimkannya ke Auth Service serta API Gateway internal/publik sebagai `X-Client-IP`, berisi tepat satu alamat IPv4 atau IPv6. BFF juga meneruskan `User-Agent` dan `Accept-Language` peramban. Nilai dari body request atau JavaScript di peramban tidak pernah dipakai.
+3. **Auth Service:** membaca `X-Client-IP` hanya setelah pemanggil lolos allowlist port REST (§10.5.4). Entri pertama `X-Forwarded-For` tidak pernah dipakai, karena dapat dipalsukan pengguna.
+4. **Header tidak ada atau tidak valid:** request ditolak dengan `ERR-SYSTEM-001` dan di-alert. Tidak ada fallback ke IP koneksi, karena seluruh pengguna portal akan berbagi satu batas.
+5. **Batas di API Gateway:** untuk request dari BFF, yang dikenali dari SPIFFE ID-nya, gateway memakai `X-Client-IP` sebagai kunci; untuk selain itu, IP koneksi. Login portal web tidak melewati API Gateway, sehingga batas 100 permintaan/menit yang sama diterapkan di ingress portal.
+6. **Audit:** IP pengguna dan SPIFFE ID pemanggil dicatat bersama.
 
 ## 16.10 Sidik Jari Perangkat (Device Fingerprinting)
 
@@ -2590,7 +2664,7 @@ Waktu hash 300 ms bersifat disengaja: membuat brute force mahal secara komputasi
 ## Fase 2
 
 **F-001: Alur Authorization Code + PKCE (atau app attestation) untuk Mobile Approval**
-Corporate Portal tidak lagi butuh migrasi ini sejak §11.1/§16.1 — BFF-nya sudah autentikasi ke Auth Service lewat mTLS mesh (Istio `AuthorizationPolicy`), yang sudah menutup celah `client_id` tak-terautentikasi yang dimiliki ROPC. Bank Administration Portal ditangani lewat F-012. `POST /api/v1/auth/mobile/login` (Mobile Approval) adalah satu-satunya client yang identitas app-nya belum dibuktikan secara kriptografis **dan** dapat dijangkau dari internet; perkuat lewat Authorization Code + PKCE atau app attestation platform (Play Integrity / App Attest), agar tidak lagi bergantung pada `client_id` yang diklaim sendiri di jalur itu juga. Sekaligus, ganti app lock lokal (FR-SESSION-006) dengan device-bound key: kunci privat di Secure Enclave/StrongBox yang hanya dapat dipakai setelah PIN/biometrik dan menandatangani setiap refresh, sehingga server dapat membuktikan app lock benar-benar dibuka.
+Corporate Portal dan Bank Administration Portal tidak butuh migrasi ini (§11.1/§16.1) — BFF keduanya sudah autentikasi ke Auth Service lewat mTLS mesh (Istio `AuthorizationPolicy`), yang sudah menutup celah `client_id` tak-terautentikasi yang dimiliki ROPC. `POST /api/v1/auth/mobile/login` (Mobile Approval) adalah satu-satunya client yang identitas app-nya belum dibuktikan secara kriptografis **dan** dapat dijangkau dari internet; perkuat lewat Authorization Code + PKCE atau app attestation platform (Play Integrity / App Attest), agar tidak lagi bergantung pada `client_id` yang diklaim sendiri di jalur itu juga. Sekaligus, ganti app lock lokal (FR-SESSION-006) dengan device-bound key: kunci privat di Secure Enclave/StrongBox yang hanya dapat dipakai setelah PIN/biometrik dan menandatangani setiap refresh, sehingga server dapat membuktikan app lock benar-benar dibuka.
 
 **F-002: Passkey / Login Tanpa Kata Sandi**
 Dukungan passkey penuh (kredensial FIDO2 yang dapat ditemukan dan disinkronkan melalui keychain platform). Pengguna login dengan biometrik tanpa kata sandi.
@@ -2622,8 +2696,14 @@ Mempublikasikan dokumen `.well-known/openid-configuration` yang lengkap untuk ko
 **F-011: Migrasi Penandatanganan JWT dari HS256 ke RS256**
 Mengganti secret HS256 Fase 1 dengan RS256 yang kunci privatnya berada di Vault Transit Engine (didukung HSM), mempublikasikan JWKS (FR-TOKEN-007), dan memungkinkan layanan hilir memverifikasi token secara lokal. Cutover berbasis `kid` sesuai §16.3; menutup R-008.
 
-**F-012: BFF untuk Bank Administration Portal**
-Pada Fase 1, Bank Administration Portal berjalan tanpa BFF karena hanya dapat diakses dari jaringan internal (VPN): identitas aplikasinya tidak dibuktikan dan token dipegang peramban (§11.1). BFF Bank Administration Portal (service Go di mesh, SPIFFE ID `spiffe://cluster.local/ns/bank-admin/sa/bff`) wajib ditambahkan bila salah satu terjadi: portal perlu diakses dari luar VPN, token tidak boleh lagi dipegang peramban, atau `BulkRevokeSessions` (gRPC client streaming, §10.5.3) dibutuhkan. Saat itu `/auth/admin/login` kembali hanya menerima SPIFFE ID BFF tersebut, sama seperti `/auth/login`.
+**F-012: BFF untuk Bank Administration Portal** *(dipindahkan ke Fase 1)*
+Dipenuhi pada Fase 1 oleh Laravel sebagai BFF (§11.1, §16.7). Nomor ini dipertahankan agar rujukan yang sudah ada tetap valid.
+
+**F-013: Service Konsumen Stream**
+Service backend mandiri, setingkat dengan Modul Autentikasi, yang mengonsumsi `WatchSessionRevocations` dan `WatchMfaChallenge` (§10.5.3) sehingga BFF tidak memegang stream gRPC. Service ini berjalan di mesh dengan SPIFFE ID sendiri yang masuk allowlist `service` streaming.
+- **Pencabutan sesi:** service meneruskan event pencabutan ke BFF, lalu tiap BFF menghapus sesinya sendiri; service tidak menulis ke session store milik BFF. Mekanisme ini hanya mempercepat logout. Event yang terlewat tidak boleh membuat sesi yang sudah dicabut tetap dapat dipakai: penegakannya tetap pencabutan token dan penolakan refresh (§16.7).
+- **Push MFA:** bergantung pada F-007. Service hanya meneruskan status challenge (mis. `APPROVED`), tidak pernah token. BFF kemudian menyelesaikan login ke Auth Service dan membuat sesi.
+- **Perlu dirancang:** nama service, kanal pengiriman ke BFF dan peramban, serta cara mengotorisasi peramban yang belum login untuk memantau challenge miliknya sendiri.
 
 ---
 

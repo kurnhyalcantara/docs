@@ -2,6 +2,7 @@
 
 - **Status:** Diterima (2026-12-15)
 - **Tanggal:** 2026-12-15
+- **Diperbarui:** 2026-12-20 — BFF Corporate Portal adalah Next.js, BFF Bank Administration Portal adalah Laravel dan masuk allowlist port REST; konsumen `WatchSessionRevocations` dan `WatchMfaChallenge` dipindah dari BFF ke service tersendiri (PRD F-013, Fase 2)
 - **Cakupan:** PRD Modul Autentikasi §10 (Arsitektur), dengan dampak ke §11, `kingler`, `temtem`, dan `probopass`
 
 ## Konteks
@@ -54,7 +55,7 @@ Opsi **B**:
 2. **gRPC** hanya untuk `InternalAuthService` (unary antar service) dan `service` streaming, di `delivery/grpc`. Kontraknya tetap `.proto` di `probopass`.
 3. RPC publik **tidak lagi** didefinisikan di `.proto`; anotasi `google.api.http` dan grpc-gateway dihapus dari modul ini.
 4. Kedua adapter memanggil use case yang sama; tidak ada logika bisnis di delivery.
-5. **REST tidak boleh dipakai antar service backend.** Port REST hanya melayani konsumen tepi: BFF Corporate Portal, API Gateway (Kong eksternal, termasuk introspeksi token), dan API Gateway internal (Bank Administration Portal). Service backend lain wajib memakai gRPC (`InternalAuthService`). Penolakannya dijelaskan di bagian "Penolakan pemanggil REST antar service".
+5. **REST tidak boleh dipakai antar service backend.** Port REST hanya melayani konsumen tepi: BFF Corporate Portal (Next.js), BFF Bank Administration Portal (Laravel), API Gateway (Kong eksternal, termasuk introspeksi token), dan API Gateway internal (panggilan terautentikasi Bank Administration Portal). Service backend lain wajib memakai gRPC (`InternalAuthService`). Penolakannya dijelaskan di bagian "Penolakan pemanggil REST antar service".
 
 ## Konsekuensi
 
@@ -121,7 +122,7 @@ Ketentuan delivery:
 - Aturan keputusan poin 2 berubah dari "boleh diekspos sebagai gRPC unary" menjadi "**wajib** diekspos sebagai gRPC unary".
 
 ### §10.5.3 Kandidat RPC gRPC
-Tidak berubah. Seluruh kandidat memang RPC internal atau streaming.
+Tidak berubah oleh ADR ini. Seluruh kandidat memang RPC internal atau streaming.
 
 ### §10.5.4 Keamanan dan Penanganan Galat gRPC
 - **Paritas kode galat:** kalimat "di tepi REST keduanya di-resolve dari katalog" tetap, dengan "tepi REST" kini berarti middleware/renderer HTTP, bukan gateway.
@@ -135,7 +136,7 @@ REST antar service backend dilarang. Penolakannya berlapis, dengan allowlist kon
 
 | Lapisan | Mekanisme | Respons ke pemanggil yang ditolak |
 |---|---|---|
-| 1. Mesh (penegakan utama) | `AuthorizationPolicy` Istio pada port REST, `action: ALLOW` hanya untuk SPIFFE ID BFF Corporate Portal, API Gateway (Kong), dan API Gateway internal. Principal lain otomatis ditolak (default deny). Kebijakan per endpoint yang sudah ada di §11 (mis. `/auth/login` hanya BFF) tetap berlaku di atasnya. | HTTP 403 dari Envoy (`RBAC: access denied`), bukan dokumen RFC 7807. Dapat diterima karena pemanggilnya service yang salah konfigurasi, bukan pengguna akhir. |
+| 1. Mesh (penegakan utama) | `AuthorizationPolicy` Istio pada port REST, `action: ALLOW` hanya untuk SPIFFE ID BFF Corporate Portal, BFF Bank Administration Portal, API Gateway (Kong), dan API Gateway internal. Principal lain otomatis ditolak (default deny). Kebijakan per endpoint yang sudah ada di §11 (mis. `/auth/login` hanya BFF Corporate Portal, `/auth/admin/login` hanya BFF Bank Administration Portal) tetap berlaku di atasnya. | HTTP 403 dari Envoy (`RBAC: access denied`), bukan dokumen RFC 7807. Dapat diterima karena pemanggilnya service yang salah konfigurasi, bukan pengguna akhir. |
 | 2. Aplikasi (defense in depth) | Middleware HTTP `kingler` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (XFCC) yang di-set sidecar, lalu mencocokkannya dengan allowlist yang sama. Sidecar wajib dikonfigurasi `forwardClientCertDetails: SANITIZE_SET` supaya XFCC dari pemanggil tidak bisa dipalsukan. XFCC yang tidak ada atau tidak cocok ditolak. | HTTP 403 (status asli, seperti keluarga 429) dengan dokumen RFC 7807, kode baru `ERR-ACCESS-001` "Caller not allowed". |
 | 3. Observabilitas | Metrik penolakan RBAC Envoy dan log middleware (dengan SPIFFE ID pemanggil) di-alert. | Penolakan di produksi berarti ada service yang salah memilih transport; alert memastikannya ketahuan sebelum menjadi insiden. |
 | 4. Kontrak dan proses | `openapi.yaml` hanya mendeskripsikan endpoint tepi dan tidak ada client REST hasil generate yang dipublikasikan untuk service backend; `kingler` tidak menyediakan client REST antar service (padanan `ClientAppError` hanya untuk gRPC). Kebutuhan baru dari service backend diarahkan ke `InternalAuthService`. | Mencegah sejak desain, sebelum ada panggilan. |
@@ -145,6 +146,11 @@ Catatan:
 - Lapisan 2 juga melindungi saat sidecar tidak terpasang atau `AuthorizationPolicy` salah konfigurasi; karena itu middleware menolak bila XFCC tidak ada, bukan meloloskan.
 - Allowlist disimpan sebagai konfigurasi service (daftar SPIFFE ID), satu sumber yang dipakai untuk men-generate `AuthorizationPolicy` dan untuk middleware, agar keduanya tidak menyimpang.
 - Poin lain tidak berubah.
+
+### Allowlist dan IP client
+
+- Isi allowlist (`server.rest_callers`) tercantum di PRD §10.5.4, termasuk `spiffe://cluster.local/ns/bank-admin/sa/bff` untuk BFF Laravel.
+- Pemanggil yang lolos allowlist wajib mengirim IP pengguna akhir di `X-Client-IP` (PRD §16.9). `kingler` perlu middleware yang membaca header ini setelah `CallerAllowlist`, dan `openapi.yaml` perlu mencantumkannya.
 
 ## Dampak di luar §10
 
