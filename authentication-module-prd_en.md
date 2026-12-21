@@ -353,7 +353,11 @@ The single most important architectural decision is the separation between **Aut
 **Events:** Authentication subscribes to identity lifecycle events and acts on them (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). In the other direction, Identity consumes `LoginSucceeded` for dormancy and to mark a new user's email as verified.
 
 ### Authentication → Notification Context
-**Relationship:** Authentication is Upstream. Asynchronous events trigger notification delivery (OTP, password reset link, security alerts). Authentication never waits on Notification — a notification failure does not cause authentication to fail. Credentials and secrets are never placed in Kafka events: reset links use a `reset_token_id` that Notification exchanges through an internal API (§13.7), while initial passwords (FR-PWD-008) are sent through a direct gRPC `SendSecureMessage` call to Notification, with retries on the Authentication side. API client `client_secret`s are never sent through Notification (FR-TOKEN-008).
+**Relationship:** Authentication is Upstream. There are two delivery paths:
+- **Secret messages** — SMS/WhatsApp OTP (FR-MFA-004), password reset links (FR-PWD-004), and initial passwords (FR-PWD-008) — are sent through a direct gRPC `SendSecureMessage` call to Notification (mTLS, SPIFFE allowlist). Their content is never placed in Kafka events, logs, or Notification's message archive. Identity uses the same pattern for contact verification codes (Identity PRD §16.7).
+- **Ordinary notices** — security alerts, new device, lockout, force logout — are triggered by asynchronous Kafka events.
+
+A Notification failure does not cause authentication to fail. `SendSecureMessage` is called with a short timeout and bounded retries; if it still fails, the occurrence is logged and alerted, and the user can request a resend (OTP, forgot password). API client `client_secret`s are never sent through Notification (FR-TOKEN-008).
 
 ### Authentication → Audit Context
 **Relationship:** Authentication is Upstream. All authentication events are emitted asynchronously via Kafka (guaranteed delivery via outbox pattern). Audit Context handles long-term immutable storage and compliance reporting.
@@ -533,7 +537,7 @@ Configurable policies: Allow all concurrent sessions; Limit N (oldest invalidate
 **FR-MFA-004: SMS OTP**
 - Generate cryptographically random 6-digit numeric code
 - Store hashed OTP with expiry (default: 5 minutes)
-- Send via Notification Context (async)
+- Sent through `SendSecureMessage` (gRPC) to Notification (§6.2); the code is never placed in Kafka events or logs
 - One-time use; invalidate on use or expiry
 - Rate limit: 3 OTP sends per 10-minute window per identity
 - Delivery channel: SMS or WhatsApp, chosen by the user. Both deliver the same credential: a new send on either channel invalidates the previous OTP, the rate limit is counted across both, and the factor type stays `SMS_OTP`
@@ -663,7 +667,7 @@ Default: 90 days (bank admin), 180 days (corporate users). Warnings at 14, 7, 3,
 **FR-PWD-004: Forgot Password**
 1. User submits `company_code` and `username`; system always returns the same response, including when the corporate is unknown (prevents both corporate and user enumeration)
 2. If identity exists: generate short-lived single-use reset token (60-minute TTL)
-3. Emit `PasswordResetRequested` event → Notification Context delivers reset link
+3. Send the reset link through `SendSecureMessage` (gRPC) to Notification (§6.2), then emit `PasswordResetRequested` without the token for audit. Delivery runs in the background after the response is returned, so the response timing profile is identical whether or not the identity is found
 
 **FR-PWD-005: Password Reset (via Reset Token)**
 1. Validate token (exists, not expired, not used)
@@ -734,6 +738,7 @@ Publish signing public keys at `/.well-known/jwks.json` (RFC 7517). Not availabl
 **FR-TOKEN-008: Client Credentials and API Client `client_secret`**
 API clients are registered and their lifecycle managed by Identity (Identity PRD FR-CLIENT-001); Authentication holds their secrets.
 - **On `IdentityCreated` (`API_CLIENT`):** create a client credential record with status `PENDING_ISSUE`, without a secret.
+- **No maker-signer:** issuing and rotating a secret takes a single corporate admin, because the client's registration already went through maker-signer in Identity and the secret is only visible to the admin who issues it.
 - **Secret issuance:** a corporate admin calls `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Requirements: an AAL2 token, the client belongs to the caller's corporate and is ACTIVE, and the `auth.client.secret.issue` permission from Authorization (checked directly, uncached). The server generates a random 32-byte secret, stores its SHA-256 hash (the secret has high entropy, so slow hashing is unnecessary), and returns the secret once in the response. The secret cannot be read again and is never sent by email, Notification, or Kafka.
 - **Rotation:** calling the same endpoint when a secret already exists produces a new secret; the old secret stays valid for 24 hours (configurable) and is then revoked. At most two active secrets per client.
 - **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `scope` from Authorization, 15-minute lifetime, no Refresh Token.
@@ -1805,11 +1810,11 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
 
 ## 13.7 PasswordResetRequested
 
-**Business Meaning:** Password reset flow initiated. Notification Context must deliver reset link.
+**Business Meaning:** Password reset flow initiated; the reset link is sent through `SendSecureMessage` (FR-PWD-004), not through this event.
 **Producer:** CredentialAggregate
-**Consumers:** Notification, Audit
+**Consumers:** Audit, Fraud/Risk
 
-**Note:** Raw reset token is NOT in the event payload. Only `reset_token_id` is included. Notification Context queries Authentication for the delivery link via a secure internal API call.
+**Note:** Neither the raw reset token nor the link is ever in the event payload. `reset_token_id` is only for audit correlation; `notification_channel` records the channel used by `SendSecureMessage`.
 
 ```json
 {
@@ -2297,10 +2302,9 @@ sequenceDiagram
         AS->>AS: Log attempt, no further action
     else Identity found
         AS->>CR: Generate reset token, store SHA-256(token) with TTL=60min
-        AS->>KB: Publish PasswordResetRequested (outbox)
-        KB->>NF: Event consumed
-        NF->>AS: GET /internal/auth/password-reset-link/{token_id}
-        AS-->>NF: Reset link
+        AS->>KB: Publish PasswordResetRequested without token (outbox)
+        Note over AS,NF: In the background, after the response is returned
+        AS->>NF: SendSecureMessage (gRPC, reset link)
         NF->>U: Email with reset link
     end
     AS-->>AP: 200 (always same response)

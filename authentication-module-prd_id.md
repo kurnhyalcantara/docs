@@ -353,7 +353,11 @@ Keputusan arsitektural terpenting adalah pemisahan antara **Authentication** dan
 **Event:** Authentication berlangganan event siklus hidup identitas dan menindaklanjutinya (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). Sebaliknya, Identity mengonsumsi `LoginSucceeded` untuk dormansi dan untuk menandai email pengguna baru sebagai terverifikasi.
 
 ### Authentication → Notification Context
-**Relasi:** Authentication berada di Upstream. Event asinkron memicu pengiriman notifikasi (OTP, tautan reset kata sandi, peringatan keamanan). Authentication tidak pernah menunggu Notification — kegagalan notifikasi tidak menyebabkan autentikasi gagal. Kredensial dan rahasia tidak pernah dimuat di event Kafka: tautan reset memakai `reset_token_id` yang ditukar Notification lewat API internal (§13.7), sedangkan kata sandi awal (FR-PWD-008) dikirim lewat panggilan gRPC langsung `SendSecureMessage` ke Notification, dengan retry di sisi Authentication. `client_secret` API client tidak pernah dikirim lewat Notification (FR-TOKEN-008).
+**Relasi:** Authentication berada di Upstream. Ada dua jalur pengiriman:
+- **Pesan rahasia** — OTP SMS/WhatsApp (FR-MFA-004), tautan reset kata sandi (FR-PWD-004), dan kata sandi awal (FR-PWD-008) — dikirim lewat panggilan gRPC langsung `SendSecureMessage` ke Notification (mTLS, allowlist SPIFFE). Isinya tidak pernah dimuat di event Kafka, log, maupun arsip pesan Notification. Pola yang sama dipakai Identity untuk kode verifikasi kontak (PRD Identity §16.7).
+- **Pemberitahuan biasa** — peringatan keamanan, perangkat baru, lockout, force logout — dipicu event asinkron dari Kafka.
+
+Kegagalan Notification tidak menyebabkan autentikasi gagal. `SendSecureMessage` dipanggil dengan timeout pendek dan retry terbatas; bila tetap gagal, kejadiannya dicatat dan di-alert, dan pengguna dapat meminta kirim ulang (OTP, lupa kata sandi). `client_secret` API client tidak pernah dikirim lewat Notification (FR-TOKEN-008).
 
 ### Authentication → Audit Context
 **Relasi:** Authentication berada di Upstream. Seluruh peristiwa autentikasi dipancarkan secara asinkron melalui Kafka (pengiriman terjamin lewat pola outbox). Audit Context menangani penyimpanan imutabel jangka panjang dan pelaporan kepatuhan.
@@ -532,7 +536,7 @@ Kebijakan yang dapat dikonfigurasi: Izinkan semua sesi bersamaan; Batasi N (yang
 **FR-MFA-004: SMS OTP**
 - Membangkitkan kode numerik 6 digit acak kriptografis
 - Menyimpan OTP dalam bentuk hash dengan masa berlaku (default: 5 menit)
-- Mengirim melalui Notification Context (asinkron)
+- Dikirim lewat `SendSecureMessage` (gRPC) ke Notification (§6.2); kode tidak pernah dimuat di event Kafka maupun log
 - Sekali pakai; dibatalkan saat digunakan atau kedaluwarsa
 - Batas laju: 3 pengiriman OTP per jendela 10 menit per identitas
 - Kanal pengiriman: SMS atau WhatsApp, dipilih pengguna. Keduanya mengirim kredensial yang sama: pengiriman baru di salah satu kanal membatalkan OTP sebelumnya, batas laju dihitung gabungan, dan tipe faktor tetap `SMS_OTP`
@@ -662,7 +666,7 @@ Default: 90 hari (bank admin), 180 hari (pengguna korporasi). Peringatan pada 14
 **FR-PWD-004: Lupa Kata Sandi**
 1. Pengguna mengirimkan `company_code` dan `username`; sistem selalu mengembalikan respons yang sama, termasuk ketika korporasi tidak dikenal (mencegah enumerasi korporasi maupun pengguna)
 2. Jika identitas ada: bangkitkan token reset sekali pakai berumur pendek (TTL 60 menit)
-3. Memancarkan event `PasswordResetRequested` → Notification Context mengirim tautan reset
+3. Mengirim tautan reset lewat `SendSecureMessage` (gRPC) ke Notification (§6.2), lalu memancarkan `PasswordResetRequested` tanpa token untuk audit. Pengiriman dijalankan di latar setelah respons dikembalikan, agar profil waktu respons identik baik identitas ditemukan maupun tidak
 
 **FR-PWD-005: Reset Kata Sandi (melalui Reset Token)**
 1. Memvalidasi token (ada, belum kedaluwarsa, belum dipakai)
@@ -733,6 +737,7 @@ Mempublikasikan kunci publik penandatanganan di `/.well-known/jwks.json` (RFC 75
 **FR-TOKEN-008: Client Credentials dan `client_secret` API Client**
 API client didaftarkan dan dikelola siklus hidupnya oleh Identity (PRD Identity FR-CLIENT-001); Authentication memegang secret-nya.
 - **Saat `IdentityCreated` (`API_CLIENT`):** buat catatan kredensial client berstatus `PENDING_ISSUE`, tanpa secret.
+- **Tanpa maker-signer:** penerbitan dan rotasi secret cukup oleh satu admin korporasi, karena pendaftaran client-nya sudah melalui maker-signer di Identity dan secret hanya terlihat oleh admin yang menerbitkannya.
 - **Penerbitan secret:** admin korporasi memanggil `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Syarat: token AAL2, client milik korporasi pemanggil dan berstatus ACTIVE, serta izin `auth.client.secret.issue` dari Authorization (diperiksa langsung, tanpa cache). Server membangkitkan secret 32 byte acak, menyimpan hash SHA-256-nya (secret berentropi tinggi, sehingga hashing lambat tidak diperlukan), dan mengembalikan secret sekali di respons. Secret tidak dapat dibaca ulang dan tidak pernah dikirim lewat email, Notification, atau Kafka.
 - **Rotasi:** memanggil endpoint yang sama saat secret sudah ada menghasilkan secret baru; secret lama tetap berlaku 24 jam (dapat dikonfigurasi) lalu dicabut. Maksimal dua secret aktif per client.
 - **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `scope` dari Authorization, masa berlaku 15 menit, tanpa Refresh Token.
@@ -1805,11 +1810,11 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
 
 ## 13.7 PasswordResetRequested
 
-**Makna Bisnis:** Alur reset kata sandi dimulai. Notification Context harus mengirimkan tautan reset.
+**Makna Bisnis:** Alur reset kata sandi dimulai; tautan reset dikirim lewat `SendSecureMessage` (FR-PWD-004), bukan lewat event ini.
 **Produsen:** CredentialAggregate
-**Konsumen:** Notification, Audit
+**Konsumen:** Audit, Fraud/Risk
 
-**Catatan:** Token reset mentah TIDAK disertakan dalam payload event. Hanya `reset_token_id` yang disertakan. Notification Context melakukan kueri ke Authentication untuk memperoleh tautan pengiriman melalui panggilan API internal yang aman.
+**Catatan:** Token reset mentah maupun tautannya TIDAK pernah disertakan dalam payload event. `reset_token_id` hanya untuk korelasi audit; `notification_channel` mencatat kanal yang dipakai `SendSecureMessage`.
 
 ```json
 {
@@ -2297,10 +2302,9 @@ sequenceDiagram
         AS->>AS: Catat percobaan, tanpa tindakan lanjutan
     else Identitas ditemukan
         AS->>CR: Bangkitkan token reset, simpan SHA-256(token) dengan TTL=60 menit
-        AS->>KB: Publikasikan PasswordResetRequested (outbox)
-        KB->>NF: Event dikonsumsi
-        NF->>AS: GET /internal/auth/password-reset-link/{token_id}
-        AS-->>NF: Tautan reset
+        AS->>KB: Publikasikan PasswordResetRequested tanpa token (outbox)
+        Note over AS,NF: Di latar, setelah respons dikembalikan
+        AS->>NF: SendSecureMessage (gRPC, tautan reset)
         NF->>U: Email berisi tautan reset
     end
     AS-->>AP: 200 (selalu respons yang sama)
