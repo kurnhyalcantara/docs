@@ -341,12 +341,19 @@ Keputusan arsitektural terpenting adalah pemisahan antara **Authentication** dan
 ## 6.2 Relasi Konteks Secara Rinci
 
 ### Authentication ↔ Identity Context
-**Relasi:** Customer/Supplier (Identity berada di Upstream). Authentication melakukan kueri ke Identity untuk me-resolve pengenal login menjadi identitas serta memeriksa keberadaan/status aktif, melalui Anti-Corruption Layer. Authentication mendefinisikan value object `IdentityRef` dan `LoginIdentifier` miliknya sendiri; perubahan skema Identity hanya memengaruhi adapter ACL.
+**Relasi:** Customer/Supplier (Identity berada di Upstream). Authentication melakukan kueri ke Identity untuk me-resolve pengenal login menjadi identitas beserta statusnya, melalui Anti-Corruption Layer. Authentication mendefinisikan value object `IdentityRef` dan `LoginIdentifier` miliknya sendiri; perubahan skema Identity hanya memengaruhi adapter ACL. Kontrak lengkap ada di PRD Identity (§6.2 dan §11.5).
 
-**Kontrak port resolusi:** `resolveIdentity(LoginIdentifier) -> IdentityRef | NOT_FOUND`, dengan `LoginIdentifier` = (`company_code`, `username`). Identity Context adalah pemilik pemetaan korporasi→pengguna dan penegak keunikan `username` di dalam satu `company_code`; Authentication tidak pernah menyimpan maupun memvalidasi sendiri pemetaan tersebut. Port mengembalikan `NOT_FOUND` yang sama baik korporasinya tidak ada maupun penggunanya tidak ada — pemanggil tidak boleh dapat membedakannya.
+**Kontrak port resolusi (gRPC `probopass.identity.v1.InternalIdentityService`):**
+- `resolveIdentity(LoginIdentifier) -> IdentityRef | NOT_FOUND`, dengan `LoginIdentifier` = (`realm`, `company_code`, `username`). Realm `CORPORATE` untuk `/auth/login` dan `/auth/mobile/login`; realm `BANK` (tanpa `company_code`) untuk `/auth/admin/login`.
+- `resolveClient(client_id) -> IdentityRef | NOT_FOUND` untuk Client Credentials (FR-TOKEN-008); untuk API client, `IdentityRef` juga membawa `ip_allowlist`.
+- `IdentityRef` berisi `identity_id`, `principal_type` (`BANK_ADMINISTRATOR`/`CORPORATE_ADMIN`/`CORPORATE_USER`/`API_CLIENT`), `corporate_id` (kosong untuk realm bank; sumber klaim `corporate_id`), dan `effective_status` (`ACTIVE`/`SUSPENDED`/`DEACTIVATED`, gabungan status identitas dan status korporasinya).
+- Identity Context adalah pemilik pemetaan korporasi→pengguna dan penegak keunikan `username` di dalam satu `company_code`; Authentication tidak pernah menyimpan maupun memvalidasi sendiri pemetaan tersebut.
+- Port mengembalikan `NOT_FOUND` yang sama baik korporasinya tidak ada, korporasinya sudah ditutup, penggunanya tidak ada, maupun identitasnya sudah dianonimisasi — pemanggil tidak boleh dapat membedakannya.
+
+**Event:** Authentication berlangganan event siklus hidup identitas dan menindaklanjutinya (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). Sebaliknya, Identity mengonsumsi `LoginSucceeded` untuk dormansi dan untuk menandai email pengguna baru sebagai terverifikasi.
 
 ### Authentication → Notification Context
-**Relasi:** Authentication berada di Upstream. Event asinkron memicu pengiriman notifikasi (OTP, tautan reset kata sandi, peringatan keamanan). Authentication tidak pernah menunggu Notification — kegagalan notifikasi tidak menyebabkan autentikasi gagal.
+**Relasi:** Authentication berada di Upstream. Event asinkron memicu pengiriman notifikasi (OTP, tautan reset kata sandi, peringatan keamanan). Authentication tidak pernah menunggu Notification — kegagalan notifikasi tidak menyebabkan autentikasi gagal. Kredensial dan rahasia tidak pernah dimuat di event Kafka: tautan reset memakai `reset_token_id` yang ditukar Notification lewat API internal (§13.7), sedangkan kata sandi awal (FR-PWD-008) dikirim lewat panggilan gRPC langsung `SendSecureMessage` ke Notification, dengan retry di sisi Authentication. `client_secret` API client tidak pernah dikirim lewat Notification (FR-TOKEN-008).
 
 ### Authentication → Audit Context
 **Relasi:** Authentication berada di Upstream. Seluruh peristiwa autentikasi dipancarkan secara asinkron melalui Kafka (pengiriman terjamin lewat pola outbox). Audit Context menangani penyimpanan imutabel jangka panjang dan pelaporan kepatuhan.
@@ -403,7 +410,7 @@ Melindungi invarian: hanya satu token dalam satu family yang boleh `ACTIVE` pada
 
 | Value Object | Digunakan Di | Mengapa Berupa Value Object |
 |---|---|---|
-| `IdentityRef` | Semua aggregate | Referensi opak; kesetaraan berdasarkan nilai |
+| `IdentityRef` | Semua aggregate | Referensi opak beserta `principal_type`, `corporate_id`, dan `effective_status` dari Identity; kesetaraan berdasarkan nilai |
 | `LoginIdentifier` | Login, ACL Identity | Tuple (`company_code`, `username`) yang dinormalisasi; hanya bermakna sebagai satu kesatuan |
 | `PasswordHash` | CredentialAggregate | Mengenkapsulasi logika hashing Argon2id |
 | `DeviceFingerprint` | RegisteredDevice | Dihitung dari atribut; imutabel |
@@ -451,6 +458,12 @@ Bank Administrator tidak dimiliki oleh korporasi mana pun dan login lewat endpoi
 
 **Pencegahan enumerasi korporasi:**
 `company_code` yang tidak dikenal harus menghasilkan respons, kode status, dan profil waktu yang identik dengan kata sandi salah (lihat FR-LOGIN-003). Sistem tidak boleh mengungkapkan apakah suatu korporasi terdaftar.
+
+**Status identitas dan tipe principal (dari `IdentityRef`):**
+- Hanya `effective_status = ACTIVE` yang boleh menghasilkan sesi. Untuk `SUSPENDED` atau `DEACTIVATED`, kata sandi tetap diverifikasi (agar profil waktunya identik), lalu respons selalu `ERR-LOGIN-001`; alasan sebenarnya dicatat sebagai `ACCOUNT_INACTIVE` di `LoginFailed` dan audit, tidak di respons.
+- `principal_type` harus sesuai endpoint: `/auth/admin/login` hanya `BANK_ADMINISTRATOR`; `/auth/login` dan `/auth/mobile/login` hanya `CORPORATE_ADMIN` atau `CORPORATE_USER`; `API_CLIENT` tidak pernah login lewat endpoint pengguna (hanya FR-TOKEN-008). Tidak sesuai → diperlakukan seperti `NOT_FOUND`.
+- `principal_type = BANK_ADMINISTRATOR` mewajibkan MFA (BR-003), bersama endpoint pemanggil (BR-013).
+- `corporate_id` pada token diambil dari `IdentityRef`, tidak pernah dari input.
 
 **FR-LOGIN-001a: Identitas Pemanggil Login**
 Setiap client memiliki endpoint login sendiri (§11.1). Identitas client ditentukan oleh endpoint dan bukti identitas pemanggil, tidak pernah oleh nilai di body request:
@@ -599,6 +612,21 @@ App lock menggantikan login ulang yang sering pada Mobile Approval; app lock **t
 - **Lupa PIN:** login penuh (kata sandi + MFA) lalu membuat PIN baru; data sesi lokal lama dihapus.
 - **Batasan Fase 1:** PIN dan biometrik diverifikasi secara lokal di perangkat; server tidak dapat membuktikan bahwa app lock benar-benar aktif. Penguatannya (device-bound key yang hanya bisa dipakai setelah app lock dibuka dan menandatangani setiap refresh, atau app attestation) masuk F-001.
 
+**FR-SESSION-007: Respons terhadap Event Identity**
+Authentication mengonsumsi event Identity secara idempoten (`processed_events`) dan menindaklanjutinya dalam < 1 menit sejak event dipublikasikan:
+
+| Event | Tindakan |
+|---|---|
+| `identity.IdentitySuspended` | Cabut seluruh sesi dan refresh token identitas (alasan `IDENTITY_SUSPENDED`); `current_at_jti` ke daftar pencabutan; invalidasi cache `IdentityRef` |
+| `identity.IdentityDeactivated` | Seperti di atas (alasan `IDENTITY_DEACTIVATED`), lalu hapus kredensial, faktor MFA, dan perangkat terdaftar; untuk API client, cabut seluruh `client_secret` |
+| `identity.IdentityReactivated` | Invalidasi cache; lockout tidak dibuka |
+| `identity.CorporateIdentitiesSuspended` | Cabut sesi seluruh identitas korporasi tersebut per batch (alasan `CORPORATE_SUSPENDED`); invalidasi cache korporasi |
+| `identity.CorporateIdentitiesReactivated` | Invalidasi cache korporasi |
+| `identity.ContactVerified` | Invalidasi cache kontak; OTP berikutnya ke kontak baru |
+| `identity.IdentityCreated` | FR-PWD-008 (manusia) atau FR-TOKEN-008 (API client) |
+
+Cache `IdentityRef` di Redis diberi namespace `corporate_id` agar dapat diinvalidasi per korporasi sekaligus.
+
 ## 8.4 Manajemen Perangkat
 
 **FR-DEVICE-001: Registrasi Perangkat**
@@ -657,6 +685,19 @@ Administrator dapat memaksa reset kata sandi untuk identitas mana pun. Pengguna 
 - Menyimpan identity admin pemicu di `force_password_change_by`
 - Perubahan kata sandi berikutnya memancarkan `PasswordChanged` dengan `change_type = FORCED`, `force_reason = ADMIN_RESET`, dan `forced_by` = admin pemicu; setelah itu `force_password_change` dan `force_password_change_by` dikosongkan
 
+**FR-PWD-008: Kata Sandi Awal**
+Dipicu event `identity.IdentityCreated` (PRD Identity §13.3) untuk principal manusia: CORPORATE_USER dan CORPORATE_ADMIN baru (termasuk daftar admin dari onboarding korporasi) serta BANK_ADMINISTRATOR.
+1. Consumer idempoten: bila kredensial untuk `identity_id` sudah ada, event diabaikan.
+2. Bangkitkan kata sandi acak 16 karakter (CSPRNG) yang memenuhi FR-PWD-001.
+3. Simpan kredensial (Argon2id) dengan `force_password_change = TRUE`, `force_reason = INITIAL`, dan `password_expires_at` = sekarang + 72 jam.
+4. Kirim lewat `SendSecureMessage` (gRPC) ke Notification dengan `purpose = INITIAL_CREDENTIAL`; Notification mengambil email tujuan dari Identity (`GetContactPoints`). Kata sandi tidak pernah ditulis ke log, event, atau basis data dalam bentuk polos. Pengiriman dicoba ulang dengan backoff; kegagalan permanen dicatat dan di-alert.
+5. Memancarkan `InitialCredentialIssued` (tanpa kata sandi).
+
+Aturan login dengan kata sandi awal:
+- Login pertama mewajibkan ganti kata sandi sebelum token penuh diterbitkan (alur yang sama dengan FR-PWD-007). `PasswordChanged` dipancarkan dengan `change_type = FORCED` dan `force_reason = INITIAL`.
+- Kata sandi awal yang melewati 72 jam tidak dapat dipakai untuk login. Pengguna memakai Lupa Kata Sandi (FR-PWD-004) yang mengirim tautan reset ke email yang sama.
+- Setelah ganti kata sandi, pengguna memverifikasi nomor ponselnya di Identity (PRD Identity FR-CONTACT-004) sebelum pendaftaran MFA. Pendaftaran SMS OTP hanya memakai nomor ponsel berstatus VERIFIED dari Identity.
+
 ## 8.6 Manajemen Token
 
 **FR-TOKEN-001: Struktur Access Token**
@@ -688,6 +729,14 @@ Endpoint RFC 7662. Resource server mengirimkan token; menerima status aktif dan 
 
 **FR-TOKEN-007: Endpoint JWKS** *(Fase 2)*
 Mempublikasikan kunci publik penandatanganan di `/.well-known/jwks.json` (RFC 7517). Tidak tersedia pada Fase 1 karena HS256 tidak memiliki kunci publik.
+
+**FR-TOKEN-008: Client Credentials dan `client_secret` API Client**
+API client didaftarkan dan dikelola siklus hidupnya oleh Identity (PRD Identity FR-CLIENT-001); Authentication memegang secret-nya.
+- **Saat `IdentityCreated` (`API_CLIENT`):** buat catatan kredensial client berstatus `PENDING_ISSUE`, tanpa secret.
+- **Penerbitan secret:** admin korporasi memanggil `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Syarat: token AAL2, client milik korporasi pemanggil dan berstatus ACTIVE, serta izin `auth.client.secret.issue` dari Authorization (diperiksa langsung, tanpa cache). Server membangkitkan secret 32 byte acak, menyimpan hash SHA-256-nya (secret berentropi tinggi, sehingga hashing lambat tidak diperlukan), dan mengembalikan secret sekali di respons. Secret tidak dapat dibaca ulang dan tidak pernah dikirim lewat email, Notification, atau Kafka.
+- **Rotasi:** memanggil endpoint yang sama saat secret sudah ada menghasilkan secret baru; secret lama tetap berlaku 24 jam (dapat dikonfigurasi) lalu dicabut. Maksimal dua secret aktif per client.
+- **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `scope` dari Authorization, masa berlaku 15 menit, tanpa Refresh Token.
+- Memancarkan `ClientSecretIssued` / `ClientSecretRotated` (tanpa secret). Suspensi dan penonaktifan mengikuti FR-SESSION-007.
 
 ## 8.7 Aturan Bisnis
 
@@ -1309,6 +1358,24 @@ Mencabut sesi tertentu (tidak dapat mencabut sesi saat ini melalui endpoint ini)
 ### DELETE /api/v1/auth/sessions (Khusus Admin)
 Force logout: mencabut seluruh sesi untuk identity_id tertentu.
 
+## 11.7 API Client Credentials
+
+### POST /api/v1/auth/oauth/token
+Hanya melalui API Gateway publik (FR-TOKEN-008).
+**Header:** `Authorization: Basic <client_id:client_secret>`
+**Request:** `{ "grant_type": "client_credentials" }`
+**Response 200:** `data` berisi `access_token`, `token_type` (`Bearer`), `expires_in`, `scope`.
+**Response 200 (code: ERR-CLIENT-001):** Client tidak dikenal, tidak aktif, atau secret salah (tidak dibedakan).
+**Response 200 (code: ERR-CLIENT-002):** IP sumber tidak termasuk daftar yang diizinkan.
+
+### POST /api/v1/auth/clients/{client_id}/secret
+Dari BFF Corporate Portal, oleh admin korporasi pemilik client; token wajib AAL2.
+**Request:** `{}`
+**Response 200:** `data` berisi `client_id`, `client_secret` (hanya sekali ini), `issued_at`, dan `previous_secret_expires_at` (bila rotasi).
+**Response 200 (code: ERR-CLIENT-003):** Client tidak ditemukan di korporasi pemanggil atau tidak aktif.
+**Response 200 (code: ERR-CLIENT-004):** Diperlukan MFA (AAL2).
+**Response 200 (code: ERR-CLIENT-005):** Tidak berwenang (ditolak Authorization).
+
 ---
 
 # 12. Desain Basis Data
@@ -1707,7 +1774,7 @@ Nilai `lockout_type`: `TEMPORARY`, `PERMANENT` (`locked_until` bernilai null). I
 }
 ```
 
-Alasan pencabutan: `USER_LOGOUT`, `ADMIN_FORCE_LOGOUT`, `PASSWORD_CHANGED`, `PASSWORD_RESET`, `DEVICE_REVOKED`, `SECURITY_EVENT`, `SESSION_EXPIRED_IDLE`, `SESSION_EXPIRED_ABSOLUTE`
+Alasan pencabutan: `USER_LOGOUT`, `ADMIN_FORCE_LOGOUT`, `PASSWORD_CHANGED`, `PASSWORD_RESET`, `DEVICE_REVOKED`, `SECURITY_EVENT`, `SESSION_EXPIRED_IDLE`, `SESSION_EXPIRED_ABSOLUTE`, `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED`
 
 ## 13.6 PasswordChanged
 
@@ -1731,7 +1798,7 @@ Tipe perubahan: `USER_INITIATED` (perubahan sukarela), `FORCED` (saat `force_pas
 
 | Field | Diisi bila | Nilai |
 |---|---|---|
-| `force_reason` | `change_type = FORCED` | `ADMIN_RESET` (flag `force_password_change` aktif, FR-PWD-007) atau `PASSWORD_EXPIRED` (`password_expires_at` terlewati). Bila keduanya berlaku bersamaan, dipakai `ADMIN_RESET`. |
+| `force_reason` | `change_type = FORCED` | `ADMIN_RESET` (flag `force_password_change` aktif, FR-PWD-007) atau `PASSWORD_EXPIRED` (`password_expires_at` terlewati), atau `INITIAL` (kata sandi awal, FR-PWD-008). Bila `ADMIN_RESET` dan `PASSWORD_EXPIRED` berlaku bersamaan, dipakai `ADMIN_RESET`. |
 | `forced_by` | `force_reason = ADMIN_RESET` | Identity admin pemicu, diambil dari `force_password_change_by`; sama dengan `initiated_by` pada `AdminInitiatedPasswordReset` (§13.16) |
 
 Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi identity yang benar-benar menetapkan kata sandi baru.
@@ -1862,6 +1929,42 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
+
+## 13.17 InitialCredentialIssued
+
+**Makna Bisnis:** Kata sandi awal dibangkitkan dan dikirim untuk identitas baru (FR-PWD-008).
+**Produsen:** CredentialAggregate
+**Konsumen:** Audit
+
+```json
+{
+  "identity_id": "identity_01H9XZ...",
+  "expires_at": "2026-12-24T10:00:00Z",
+  "delivery_status": "SENT",
+  "occurred_at": "2026-12-21T10:00:00Z"
+}
+```
+
+## 13.18 ClientSecretIssued / ClientSecretRotated
+
+**Makna Bisnis:** `client_secret` API client diterbitkan atau dirotasi (FR-TOKEN-008).
+**Produsen:** Client Credential
+**Konsumen:** Audit, Fraud/Risk
+
+```json
+{
+  "client_identity_id": "identity_01JA...",
+  "client_id": "cli_8f3k...",
+  "corporate_id": "corp_abc123...",
+  "issued_by": "identity_01H7...",
+  "previous_secret_expires_at": "2026-12-22T10:00:00Z",
+  "occurred_at": "2026-12-21T10:00:00Z"
+}
+```
+
+## 13.19 Event yang Dikonsumsi dari Identity
+
+Lihat FR-SESSION-007. Envelope dan payload mengikuti PRD Identity §13. Alasan pencabutan sesi bertambah: `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED` (§13.5). `force_reason` bertambah: `INITIAL` (§13.6).
 
 ---
 
@@ -2628,7 +2731,7 @@ Waktu hash 300 ms bersifat disengaja: membuat brute force mahal secara komputasi
 
 **Risiko:** Downtime Identity Context memblokir seluruh login yang memerlukan verifikasi identitas.
 **Kemungkinan:** Sedang | **Dampak:** Tinggi
-**Mitigasi:** Cache status identitas di Redis (TTL: 5 menit). Saat cache miss dan Identity tidak tersedia: kebijakan yang dapat dikonfigurasi (default: blokir login). Peringatan langsung saat Identity mengalami degradasi.
+**Mitigasi:** Cache status identitas di Redis (TTL: 5 menit). Saat cache miss dan Identity tidak tersedia: kebijakan yang dapat dikonfigurasi (default: blokir login). Peringatan langsung saat Identity mengalami degradasi. Cache diinvalidasi oleh event Identity (FR-SESSION-007), sehingga suspensi dan penonaktifan tidak menunggu TTL habis. Jalur resolusi di Identity tidak bergantung pada Vault, Authorization, maupun konteks lain (PRD Identity R-004).
 
 ## R-004: Kompromi Kunci Penandatangan JWT
 

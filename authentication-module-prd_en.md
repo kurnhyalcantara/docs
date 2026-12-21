@@ -341,12 +341,19 @@ The single most important architectural decision is the separation between **Aut
 ## 6.2 Detailed Context Relationships
 
 ### Authentication ↔ Identity Context
-**Relationship:** Customer/Supplier (Identity is Upstream). Authentication queries Identity to resolve the login identifier into an identity and to check existence/active status, via an Anti-Corruption Layer. Authentication defines its own `IdentityRef` and `LoginIdentifier` value objects; Identity schema changes only affect the ACL adapter.
+**Relationship:** Customer/Supplier (Identity is Upstream). Authentication queries Identity to resolve the login identifier into an identity with its status, via an Anti-Corruption Layer. Authentication defines its own `IdentityRef` and `LoginIdentifier` value objects; Identity schema changes only affect the ACL adapter. The full contract is in the Identity PRD (§6.2 and §11.5).
 
-**Resolution port contract:** `resolveIdentity(LoginIdentifier) -> IdentityRef | NOT_FOUND`, where `LoginIdentifier` = (`company_code`, `username`). The Identity Context owns the corporate→user mapping and enforces `username` uniqueness within a single `company_code`; Authentication never stores or validates that mapping itself. The port returns the same `NOT_FOUND` whether the corporate does not exist or the user does not exist — the caller must not be able to tell them apart.
+**Resolution port contract (gRPC `probopass.identity.v1.InternalIdentityService`):**
+- `resolveIdentity(LoginIdentifier) -> IdentityRef | NOT_FOUND`, where `LoginIdentifier` = (`realm`, `company_code`, `username`). Realm `CORPORATE` for `/auth/login` and `/auth/mobile/login`; realm `BANK` (no `company_code`) for `/auth/admin/login`.
+- `resolveClient(client_id) -> IdentityRef | NOT_FOUND` for Client Credentials (FR-TOKEN-008); for API clients, `IdentityRef` also carries `ip_allowlist`.
+- `IdentityRef` contains `identity_id`, `principal_type` (`BANK_ADMINISTRATOR`/`CORPORATE_ADMIN`/`CORPORATE_USER`/`API_CLIENT`), `corporate_id` (empty for the bank realm; the source of the `corporate_id` claim), and `effective_status` (`ACTIVE`/`SUSPENDED`/`DEACTIVATED`, combining the identity's status and its corporate's status).
+- The Identity Context owns the corporate→user mapping and enforces `username` uniqueness within a single `company_code`; Authentication never stores or validates that mapping itself.
+- The port returns the same `NOT_FOUND` whether the corporate does not exist, the corporate is closed, the user does not exist, or the identity has been anonymized — the caller must not be able to tell them apart.
+
+**Events:** Authentication subscribes to identity lifecycle events and acts on them (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). In the other direction, Identity consumes `LoginSucceeded` for dormancy and to mark a new user's email as verified.
 
 ### Authentication → Notification Context
-**Relationship:** Authentication is Upstream. Asynchronous events trigger notification delivery (OTP, password reset link, security alerts). Authentication never waits on Notification — a notification failure does not cause authentication to fail.
+**Relationship:** Authentication is Upstream. Asynchronous events trigger notification delivery (OTP, password reset link, security alerts). Authentication never waits on Notification — a notification failure does not cause authentication to fail. Credentials and secrets are never placed in Kafka events: reset links use a `reset_token_id` that Notification exchanges through an internal API (§13.7), while initial passwords (FR-PWD-008) are sent through a direct gRPC `SendSecureMessage` call to Notification, with retries on the Authentication side. API client `client_secret`s are never sent through Notification (FR-TOKEN-008).
 
 ### Authentication → Audit Context
 **Relationship:** Authentication is Upstream. All authentication events are emitted asynchronously via Kafka (guaranteed delivery via outbox pattern). Audit Context handles long-term immutable storage and compliance reporting.
@@ -403,7 +410,7 @@ Protects invariants: only one token in a family can be `ACTIVE` at a time; once 
 
 | Value Object | Used In | Why a Value Object |
 |---|---|---|
-| `IdentityRef` | All aggregates | Opaque reference; equality by value |
+| `IdentityRef` | All aggregates | Opaque reference with `principal_type`, `corporate_id`, and `effective_status` from Identity; equality by value |
 | `LoginIdentifier` | Login, Identity ACL | Normalized (`company_code`, `username`) tuple; only meaningful as a whole |
 | `PasswordHash` | CredentialAggregate | Encapsulates Argon2id hashing logic |
 | `DeviceFingerprint` | RegisteredDevice | Computed from attributes; immutable |
@@ -452,6 +459,12 @@ A Bank Administrator is not owned by any corporate and logs in via a separate en
 
 **Corporate enumeration prevention:**
 An unknown `company_code` must produce a response, status code, and timing profile identical to a wrong password (see FR-LOGIN-003). The system must not reveal whether a corporate is registered.
+
+**Identity status and principal type (from `IdentityRef`):**
+- Only `effective_status = ACTIVE` may produce a session. For `SUSPENDED` or `DEACTIVATED`, the password is still verified (so the timing profile is identical), then the response is always `ERR-LOGIN-001`; the actual reason is recorded as `ACCOUNT_INACTIVE` in `LoginFailed` and audit, not in the response.
+- `principal_type` must match the endpoint: `/auth/admin/login` only `BANK_ADMINISTRATOR`; `/auth/login` and `/auth/mobile/login` only `CORPORATE_ADMIN` or `CORPORATE_USER`; `API_CLIENT` never logs in through a user endpoint (FR-TOKEN-008 only). Mismatch → treated as `NOT_FOUND`.
+- `principal_type = BANK_ADMINISTRATOR` makes MFA mandatory (BR-003), together with the calling endpoint (BR-013).
+- The token's `corporate_id` is taken from `IdentityRef`, never from input.
 
 **FR-LOGIN-001a: Login Caller Identity**
 Each client has its own login endpoint (§11.1). The client's identity is determined by the endpoint and proof of the caller, never by a value in the request body:
@@ -600,6 +613,21 @@ The app lock replaces frequent re-login on Mobile Approval; it does **not** repl
 - **Forgotten PIN:** full login (password + MFA), then create a new PIN; old local session data is deleted.
 - **Phase 1 limitation:** the PIN and biometrics are verified locally on the device; the server cannot prove the app lock is actually in place. Hardening (a device-bound key usable only after the app lock is opened that signs every refresh, or app attestation) is part of F-001.
 
+**FR-SESSION-007: Response to Identity Events**
+Authentication consumes Identity events idempotently (`processed_events`) and acts on them within < 1 minute of publication:
+
+| Event | Action |
+|---|---|
+| `identity.IdentitySuspended` | Revoke all the identity's sessions and refresh tokens (reason `IDENTITY_SUSPENDED`); `current_at_jti` to the revocation list; invalidate the `IdentityRef` cache |
+| `identity.IdentityDeactivated` | As above (reason `IDENTITY_DEACTIVATED`), then delete credentials, MFA factors, and registered devices; for API clients, revoke all `client_secret`s |
+| `identity.IdentityReactivated` | Invalidate the cache; lockout is not lifted |
+| `identity.CorporateIdentitiesSuspended` | Revoke sessions of all that corporate's identities in batches (reason `CORPORATE_SUSPENDED`); invalidate the corporate's cache |
+| `identity.CorporateIdentitiesReactivated` | Invalidate the corporate's cache |
+| `identity.ContactVerified` | Invalidate the contact cache; the next OTP goes to the new contact |
+| `identity.IdentityCreated` | FR-PWD-008 (human) or FR-TOKEN-008 (API client) |
+
+The `IdentityRef` cache in Redis is namespaced by `corporate_id` so it can be invalidated per corporate at once.
+
 ## 8.4 Device Management
 
 **FR-DEVICE-001: Device Registration**
@@ -658,6 +686,19 @@ Administrator can force password reset for any identity. User must set new passw
 - Stores the triggering admin identity in `force_password_change_by`
 - The subsequent password change emits `PasswordChanged` with `change_type = FORCED`, `force_reason = ADMIN_RESET`, and `forced_by` = the triggering admin; `force_password_change` and `force_password_change_by` are then cleared
 
+**FR-PWD-008: Initial Password**
+Triggered by the `identity.IdentityCreated` event (Identity PRD §13.3) for human principals: new CORPORATE_USERs and CORPORATE_ADMINs (including the admin list from corporate onboarding) and BANK_ADMINISTRATORs.
+1. Idempotent consumer: if a credential already exists for the `identity_id`, the event is ignored.
+2. Generate a random 16-character password (CSPRNG) that satisfies FR-PWD-001.
+3. Store the credential (Argon2id) with `force_password_change = TRUE`, `force_reason = INITIAL`, and `password_expires_at` = now + 72 hours.
+4. Send it through `SendSecureMessage` (gRPC) to Notification with `purpose = INITIAL_CREDENTIAL`; Notification gets the destination email from Identity (`GetContactPoints`). The password is never written to logs, events, or the database in plain form. Delivery is retried with backoff; permanent failure is logged and alerted.
+5. Emit `InitialCredentialIssued` (without the password).
+
+Login rules with an initial password:
+- The first login requires a password change before a full token is issued (the same flow as FR-PWD-007). `PasswordChanged` is emitted with `change_type = FORCED` and `force_reason = INITIAL`.
+- An initial password older than 72 hours cannot be used to log in. The user uses Forgot Password (FR-PWD-004), which sends a reset link to the same email.
+- After the password change, the user verifies their mobile number in Identity (Identity PRD FR-CONTACT-004) before MFA enrollment. SMS OTP enrollment only uses a mobile number that is VERIFIED in Identity.
+
 ## 8.6 Token Management
 
 **FR-TOKEN-001: Access Token Structure**
@@ -689,6 +730,14 @@ RFC 7662 endpoint. Resource servers submit token; receive active status and clai
 
 **FR-TOKEN-007: JWKS Endpoint** *(Phase 2)*
 Publish signing public keys at `/.well-known/jwks.json` (RFC 7517). Not available in Phase 1 because HS256 has no public key.
+
+**FR-TOKEN-008: Client Credentials and API Client `client_secret`**
+API clients are registered and their lifecycle managed by Identity (Identity PRD FR-CLIENT-001); Authentication holds their secrets.
+- **On `IdentityCreated` (`API_CLIENT`):** create a client credential record with status `PENDING_ISSUE`, without a secret.
+- **Secret issuance:** a corporate admin calls `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Requirements: an AAL2 token, the client belongs to the caller's corporate and is ACTIVE, and the `auth.client.secret.issue` permission from Authorization (checked directly, uncached). The server generates a random 32-byte secret, stores its SHA-256 hash (the secret has high entropy, so slow hashing is unnecessary), and returns the secret once in the response. The secret cannot be read again and is never sent by email, Notification, or Kafka.
+- **Rotation:** calling the same endpoint when a secret already exists produces a new secret; the old secret stays valid for 24 hours (configurable) and is then revoked. At most two active secrets per client.
+- **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `scope` from Authorization, 15-minute lifetime, no Refresh Token.
+- Emits `ClientSecretIssued` / `ClientSecretRotated` (without the secret). Suspension and deactivation follow FR-SESSION-007.
 
 ## 8.7 Business Rules
 
@@ -1310,6 +1359,24 @@ Revokes specific session (cannot revoke current session via this endpoint).
 ### DELETE /api/v1/auth/sessions (Admin only)
 Force logout: revokes all sessions for given identity_id.
 
+## 11.7 Client Credentials APIs
+
+### POST /api/v1/auth/oauth/token
+Only through the public API Gateway (FR-TOKEN-008).
+**Header:** `Authorization: Basic <client_id:client_secret>`
+**Request:** `{ "grant_type": "client_credentials" }`
+**Response 200:** `data` contains `access_token`, `token_type` (`Bearer`), `expires_in`, `scope`.
+**Response 200 (code: ERR-CLIENT-001):** Unknown client, inactive client, or wrong secret (not distinguished).
+**Response 200 (code: ERR-CLIENT-002):** Source IP not in the allowed list.
+
+### POST /api/v1/auth/clients/{client_id}/secret
+From the Corporate Portal BFF, by a corporate admin of the owning corporate; the token must be AAL2.
+**Request:** `{}`
+**Response 200:** `data` contains `client_id`, `client_secret` (this one time only), `issued_at`, and `previous_secret_expires_at` (on rotation).
+**Response 200 (code: ERR-CLIENT-003):** Client not found in the caller's corporate or not active.
+**Response 200 (code: ERR-CLIENT-004):** MFA (AAL2) required.
+**Response 200 (code: ERR-CLIENT-005):** Not authorized (denied by Authorization).
+
 ---
 
 # 12. Database Design
@@ -1707,7 +1774,7 @@ Failure reasons: `INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `ACCOUNT_NOT_FOUND`, `
 }
 ```
 
-Revoke reasons: `USER_LOGOUT`, `ADMIN_FORCE_LOGOUT`, `PASSWORD_CHANGED`, `PASSWORD_RESET`, `DEVICE_REVOKED`, `SECURITY_EVENT`, `SESSION_EXPIRED_IDLE`, `SESSION_EXPIRED_ABSOLUTE`
+Revoke reasons: `USER_LOGOUT`, `ADMIN_FORCE_LOGOUT`, `PASSWORD_CHANGED`, `PASSWORD_RESET`, `DEVICE_REVOKED`, `SECURITY_EVENT`, `SESSION_EXPIRED_IDLE`, `SESSION_EXPIRED_ABSOLUTE`, `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED`
 
 ## 13.6 PasswordChanged
 
@@ -1731,7 +1798,7 @@ Change types: `USER_INITIATED` (voluntary change), `FORCED` (when `force_passwor
 
 | Field | Present when | Value |
 |---|---|---|
-| `force_reason` | `change_type = FORCED` | `ADMIN_RESET` (`force_password_change` flag set, FR-PWD-007) or `PASSWORD_EXPIRED` (`password_expires_at` has passed). If both apply at once, `ADMIN_RESET` is used. |
+| `force_reason` | `change_type = FORCED` | `ADMIN_RESET` (`force_password_change` flag set, FR-PWD-007) or `PASSWORD_EXPIRED` (`password_expires_at` has passed), or `INITIAL` (initial password, FR-PWD-008). If `ADMIN_RESET` and `PASSWORD_EXPIRED` apply at once, `ADMIN_RESET` is used. |
 | `forced_by` | `force_reason = ADMIN_RESET` | The triggering admin identity, taken from `force_password_change_by`; equals `initiated_by` on `AdminInitiatedPasswordReset` (§13.16) |
 
 For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity that actually set the new password.
@@ -1862,6 +1929,42 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
+
+## 13.17 InitialCredentialIssued
+
+**Business Meaning:** An initial password was generated and sent for a new identity (FR-PWD-008).
+**Producer:** CredentialAggregate
+**Consumers:** Audit
+
+```json
+{
+  "identity_id": "identity_01H9XZ...",
+  "expires_at": "2026-12-24T10:00:00Z",
+  "delivery_status": "SENT",
+  "occurred_at": "2026-12-21T10:00:00Z"
+}
+```
+
+## 13.18 ClientSecretIssued / ClientSecretRotated
+
+**Business Meaning:** An API client `client_secret` was issued or rotated (FR-TOKEN-008).
+**Producer:** Client Credential
+**Consumers:** Audit, Fraud/Risk
+
+```json
+{
+  "client_identity_id": "identity_01JA...",
+  "client_id": "cli_8f3k...",
+  "corporate_id": "corp_abc123...",
+  "issued_by": "identity_01H7...",
+  "previous_secret_expires_at": "2026-12-22T10:00:00Z",
+  "occurred_at": "2026-12-21T10:00:00Z"
+}
+```
+
+## 13.19 Events Consumed from Identity
+
+See FR-SESSION-007. Envelope and payloads follow Identity PRD §13. Session revoke reasons gain `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED` (§13.5). `force_reason` gains `INITIAL` (§13.6).
 
 ---
 
@@ -2628,7 +2731,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 
 **Risk:** Identity Context downtime blocks all logins requiring identity verification.
 **Likelihood:** Medium | **Impact:** High
-**Mitigation:** Cache identity status in Redis (TTL: 5 minutes). On cache miss with Identity unavailable: configurable policy (default: block login). Immediate alerting on Identity degradation.
+**Mitigation:** Cache identity status in Redis (TTL: 5 minutes). On cache miss with Identity unavailable: configurable policy (default: block login). Immediate alerting on Identity degradation. The cache is invalidated by Identity events (FR-SESSION-007), so suspension and deactivation do not wait for the TTL to expire. Identity's resolution path does not depend on Vault, Authorization, or other contexts (Identity PRD R-004).
 
 ## R-004: JWT Signing Key Compromise
 
