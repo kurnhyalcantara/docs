@@ -476,7 +476,7 @@ Two lockout modes:
 - **Temporary Lockout:** Locked for configurable duration (default: 30 minutes), then auto-unlocked
 - **Permanent Lockout:** Locked indefinitely; requires administrator to unlock
 
-**Client notification:** The locked status is disclosed only after the password has been verified as correct. At that point the system returns `ERR-LOGIN-003` with `lockout_type` and, for a Temporary Lockout, `locked_until` (§11.1). While the account is locked, attempts with a wrong password still receive `ERR-LOGIN-001` (identical to a wrong password on an unlocked account) and do **not** increment `failed_attempt_count` or trigger a new lockout. This prevents an attacker without the correct password from inferring that an account exists and is locked. The legitimate account owner is informed by a notification when the lockout occurs (`AccountLocked` event), not through the login response.
+**Client notification:** The locked status is disclosed only after the password has been verified as correct. In that case the system returns `ERR-LOGIN-003` with `lockout_type` and `locked_until` inside `data` (§11.1). For a Temporary Lockout, `locked_until` holds the time the lock ends. For a Permanent Lockout, it is an empty string. While the account is locked, attempts with a wrong password still receive `ERR-LOGIN-001` (identical to a wrong password on an unlocked account) and do **not** increment `failed_attempt_count` or trigger a new lockout. This prevents an attacker without the correct password from inferring that an account exists and is locked. The legitimate account owner is informed by a notification when the lockout occurs (`AccountLocked` event), not through the login response.
 
 Escalation policy (configurable): First lockout → Temporary (30 min); Second → Temporary (2 hours); Third → Permanent.
 
@@ -592,7 +592,7 @@ The app lock replaces frequent re-login on Mobile Approval; it does **not** repl
 - **Mandatory onboarding:** after the first full login (password + MFA) on a device, the app shows app-lock onboarding before the home screen:
   1. Create a 6-digit app PIN (mandatory). Sequential or repeated PINs (e.g. `123456`, `111111`) are rejected.
   2. Enable biometrics (Face ID / fingerprint): offered, optional, and can be enabled later from settings. The PIN remains the fallback when biometrics fail.
-  If onboarding is cancelled, the app does not store the Refresh Token, so the user must do a full login again the next time they open the app.
+  If the user exits before the PIN has been created, the app does not store the Refresh Token, so the user must do a full login again the next time they open the app. Skipping the biometric step does not cancel onboarding.
 - **Refresh Token storage:** in platform secure storage (iOS Keychain / Android Keystore, hardware-backed where available) with an access control that requires the app lock to be opened before the token can be read. The Refresh Token is never stored in plain text.
 - **When the app lock is required:** on app launch (cold start) and when returning from the background after ≥ 5 minutes (configurable).
 - **Wrong PIN:** after 5 consecutive wrong attempts, the app deletes the Refresh Token and local session data; the user must do a full login and redo onboarding. The server-side session ends by idle timeout, or the user can revoke it from the session list (FR-SESSION-004).
@@ -671,7 +671,7 @@ Phased (see §16.3):
 - **Phase 2 — RS256** (RSA 2048-bit minimum; RSA 4096-bit preferred). Public key at `/.well-known/jwks.json`. Key rotation every 90 days. Private key in HSM/Vault (F-011).
 
 **FR-TOKEN-003: Refresh Token**
-Opaque, cryptographically random (minimum 32 bytes). Store only SHA-256 hash server-side. Bound to the session: the Refresh Token's `expires_at` follows its session's `absolute_expires_at` (8 hours for web, 7 days for Mobile Approval; FR-SESSION-002) and never exceeds it. The Refresh Token is invalidated whenever its session ends for any reason. Storage on Mobile Approval follows FR-SESSION-006.
+Opaque, cryptographically random (minimum 32 bytes). Store only SHA-256 hash server-side. Bound to the session: the Refresh Token's `expires_at` follows its session's `absolute_expires_at` (8 hours for web, 7 days for Mobile Approval; FR-SESSION-002) and never exceeds it. The Refresh Token is revoked immediately when its session ends, whatever the cause: idle or absolute expiry, user logout, admin force logout, password change or reset, device revocation, a security event, or detected token reuse (FR-TOKEN-004). All tokens in its family are revoked, and any token submitted afterwards is rejected. Storage on Mobile Approval follows FR-SESSION-006.
 
 **FR-TOKEN-004: Refresh Token Rotation**
 On exchange: validate token, validate session, mark old token `USED`, generate new token, issue new Access Token.
@@ -679,7 +679,10 @@ On exchange: validate token, validate session, mark old token `USED`, generate n
 **Reuse detection:** If a `USED` token is submitted, revoke entire token family and associated session. Emit `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Token Revocation**
-RFC 7009 endpoint. Access Token revocation: add `jti` to Redis revocation list (TTL = remaining lifetime). Refresh Token: update status in PostgreSQL.
+RFC 7009 endpoint.
+- **Access Token:** the `jti` is added to the Redis revocation list with TTL = remaining lifetime. The API Gateway and introspection check this list; a listed `jti` is rejected (introspection returns `active` = `false`). The entry disappears automatically when the token expires.
+- **Refresh Token:** the token status is set to `REVOKED` (`revoked_at` filled) in PostgreSQL. Its family also becomes `REVOKED`, the related session is revoked, and the session's `current_at_jti` is added to the revocation list.
+- Per RFC 7009, an unknown or already-revoked token still returns success.
 
 **FR-TOKEN-006: Token Introspection**
 RFC 7662 endpoint. Resource servers submit token; receive active status and claims.
@@ -789,7 +792,7 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 - After the first login on a device, app-lock onboarding appears before the home screen and cannot be skipped
 - Creating a 6-digit PIN is mandatory; sequential or repeated PINs are rejected
 - Enabling biometrics is offered and can be skipped; it can be enabled later from settings
-- If onboarding is cancelled, the session is not stored and the user must do a full login the next time they open the app
+- If the user exits before the PIN has been created, the session is not stored and the user must do a full login the next time they open the app
 - After onboarding, opening the app only asks for biometrics/PIN while the session is valid (max. 7 days, or 24 hours without opening the app)
 - 5 consecutive wrong PINs delete the local session and require a full login
 

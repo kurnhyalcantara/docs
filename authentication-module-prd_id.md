@@ -475,7 +475,7 @@ Dua mode penguncian:
 - **Temporary Lockout:** Terkunci selama durasi yang dikonfigurasi (default: 30 menit), lalu otomatis terbuka
 - **Permanent Lockout:** Terkunci tanpa batas waktu; memerlukan administrator untuk membukanya
 
-**Pemberitahuan ke client:** Status terkunci hanya diungkapkan setelah kata sandi diverifikasi benar. Saat itu sistem mengembalikan `ERR-LOGIN-003` beserta `lockout_type` dan, untuk Temporary Lockout, `locked_until` (§11.1). Selama akun terkunci, percobaan dengan kata sandi salah tetap mendapat `ERR-LOGIN-001` (identik dengan kata sandi salah pada akun tidak terkunci) dan **tidak** menaikkan `failed_attempt_count` maupun memicu lockout baru. Hal ini mencegah penyerang yang tidak memiliki kata sandi benar menyimpulkan bahwa suatu akun ada dan sedang terkunci. Pemilik akun yang sah diberi tahu melalui notifikasi saat lockout terjadi (event `AccountLocked`), bukan melalui respons login.
+**Pemberitahuan ke client:** Status terkunci hanya diungkapkan setelah kata sandi diverifikasi benar. Dalam kasus itu sistem mengembalikan `ERR-LOGIN-003` dengan `lockout_type` dan `locked_until` di dalam `data` (§11.1). Untuk Temporary Lockout, `locked_until` berisi waktu berakhirnya penguncian. Untuk Permanent Lockout, nilainya string kosong. Selama akun terkunci, percobaan dengan kata sandi salah tetap mendapat `ERR-LOGIN-001` (identik dengan kata sandi salah pada akun tidak terkunci) dan **tidak** menaikkan `failed_attempt_count` maupun memicu lockout baru. Hal ini mencegah penyerang yang tidak memiliki kata sandi benar menyimpulkan bahwa suatu akun ada dan sedang terkunci. Pemilik akun yang sah diberi tahu melalui notifikasi saat lockout terjadi (event `AccountLocked`), bukan melalui respons login.
 
 Kebijakan eskalasi (dapat dikonfigurasi): Lockout pertama → Temporary (30 menit); Kedua → Temporary (2 jam); Ketiga → Permanent.
 
@@ -591,7 +591,7 @@ App lock menggantikan login ulang yang sering pada Mobile Approval; app lock **t
 - **Onboarding wajib:** setelah login penuh pertama (kata sandi + MFA) di sebuah perangkat, aplikasi menampilkan onboarding app lock sebelum layar utama:
   1. Membuat PIN aplikasi 6 digit (wajib). PIN berupa urutan atau pengulangan (mis. `123456`, `111111`) ditolak.
   2. Mengaktifkan biometrik (Face ID / sidik jari): ditawarkan, opsional, dan dapat diaktifkan belakangan dari pengaturan. PIN tetap menjadi cadangan bila biometrik gagal.
-  Bila onboarding dibatalkan, aplikasi tidak menyimpan Refresh Token sehingga pengguna harus login penuh lagi saat membuka aplikasi berikutnya.
+  Bila pengguna keluar sebelum PIN selesai dibuat, aplikasi tidak menyimpan Refresh Token, sehingga pengguna harus login penuh lagi saat membuka aplikasi berikutnya. Melewati langkah biometrik tidak membatalkan onboarding.
 - **Penyimpanan Refresh Token:** di secure storage platform (iOS Keychain / Android Keystore, berbasis hardware bila tersedia) dengan kontrol akses yang mewajibkan app lock dibuka sebelum token dapat dibaca. Refresh Token tidak pernah disimpan sebagai teks biasa.
 - **Kapan app lock diminta:** saat aplikasi dibuka (cold start) dan saat kembali dari background setelah ≥ 5 menit (dapat dikonfigurasi).
 - **PIN salah:** setelah 5 kali salah berturut-turut, aplikasi menghapus Refresh Token dan data sesi lokal; pengguna harus login penuh dan mengulang onboarding. Sesi di server berakhir oleh idle timeout, atau dapat dicabut pengguna dari daftar sesi (FR-SESSION-004).
@@ -670,7 +670,7 @@ Bertahap (lihat §16.3):
 - **Fase 2 — RS256** (RSA minimum 2048-bit; RSA 4096-bit lebih disukai). Kunci publik di `/.well-known/jwks.json`. Rotasi kunci setiap 90 hari. Kunci privat berada di HSM/Vault (F-011).
 
 **FR-TOKEN-003: Refresh Token**
-Opak, acak kriptografis (minimum 32 byte). Hanya hash SHA-256 yang disimpan di sisi server. Terikat pada sesi: `expires_at` Refresh Token mengikuti `absolute_expires_at` sesinya (8 jam untuk web, 7 hari untuk Mobile Approval; FR-SESSION-002) dan tidak pernah melewatinya. Refresh Token ikut batal saat sesinya berakhir karena alasan apa pun. Penyimpanan di Mobile Approval mengikuti FR-SESSION-006.
+Opak, acak kriptografis (minimum 32 byte). Hanya hash SHA-256 yang disimpan di sisi server. Terikat pada sesi: `expires_at` Refresh Token mengikuti `absolute_expires_at` sesinya (8 jam untuk web, 7 hari untuk Mobile Approval; FR-SESSION-002) dan tidak pernah melewatinya. Refresh Token ikut batal seketika saat sesinya berakhir, apa pun penyebabnya: kedaluwarsa idle atau absolut, logout pengguna, force logout admin, perubahan atau reset kata sandi, pencabutan perangkat, peristiwa keamanan, maupun deteksi penggunaan ulang token (FR-TOKEN-004). Seluruh token dalam family-nya dicabut, dan token yang dikirim setelahnya ditolak. Penyimpanan di Mobile Approval mengikuti FR-SESSION-006.
 
 **FR-TOKEN-004: Rotasi Refresh Token**
 Saat penukaran: validasi token, validasi sesi, tandai token lama sebagai `USED`, bangkitkan token baru, terbitkan Access Token baru.
@@ -678,7 +678,10 @@ Saat penukaran: validasi token, validasi sesi, tandai token lama sebagai `USED`,
 **Deteksi penggunaan ulang:** Jika token berstatus `USED` dikirimkan, cabut seluruh token family dan sesi terkait. Memancarkan `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Pencabutan Token**
-Endpoint RFC 7009. Pencabutan Access Token: tambahkan `jti` ke daftar pencabutan di Redis (TTL = sisa masa berlaku). Refresh Token: perbarui status di PostgreSQL.
+Endpoint RFC 7009.
+- **Access Token:** `jti` ditambahkan ke daftar pencabutan di Redis dengan TTL = sisa masa berlaku. API Gateway dan introspeksi memeriksa daftar ini; `jti` yang terdaftar ditolak (introspeksi mengembalikan `active` = `false`). Entri hilang otomatis saat token kedaluwarsa.
+- **Refresh Token:** status token diubah menjadi `REVOKED` (`revoked_at` diisi) di PostgreSQL. Family-nya ikut `REVOKED`, sesi terkait dicabut, dan `current_at_jti` sesi ditambahkan ke daftar pencabutan.
+- Sesuai RFC 7009, token yang tidak dikenal atau sudah dicabut tetap mengembalikan sukses.
 
 **FR-TOKEN-006: Introspeksi Token**
 Endpoint RFC 7662. Resource server mengirimkan token; menerima status aktif dan klaimnya.
@@ -788,7 +791,7 @@ MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat ke
 - Setelah login pertama di perangkat, onboarding app lock tampil sebelum layar utama dan tidak dapat dilewati
 - Pembuatan PIN 6 digit wajib; PIN berupa urutan atau pengulangan ditolak
 - Aktivasi biometrik ditawarkan dan dapat dilewati; dapat diaktifkan belakangan dari pengaturan
-- Bila onboarding dibatalkan, sesi tidak disimpan dan pengguna harus login penuh saat membuka aplikasi berikutnya
+- Bila pengguna keluar sebelum PIN selesai dibuat, sesi tidak disimpan dan pengguna harus login penuh saat membuka aplikasi berikutnya
 - Setelah onboarding, membuka aplikasi hanya meminta biometrik/PIN selama sesi masih berlaku (maks. 7 hari, atau 24 jam tanpa membuka aplikasi)
 - 5 kali PIN salah berturut-turut menghapus sesi lokal dan mewajibkan login penuh
 
