@@ -5,7 +5,7 @@
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-21
-**Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `adr/0001-rest-chi-openapi.md`
+**Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `adr/0001-rest-chi-grpc-internal.md`
 
 ---
 
@@ -905,7 +905,7 @@ Sama dengan Modul Autentikasi (§10.1 PRD Autentikasi): Hexagonal Architecture (
 
 ## 10.2 Tumpukan Teknologi
 
-Mengikuti §10.2 PRD Autentikasi dan ADR-0001: Go, `go-chi/chi` v5 + `oapi-codegen` untuk REST, `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Tambahan khusus Identity:
+Mengikuti §10.2 PRD Autentikasi dan ADR-0001: Go, `go-chi/chi` v5 untuk REST (ditulis manual, tanpa code generator), `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Tambahan khusus Identity:
 
 | Lapisan | Teknologi | Alasan |
 |---|---|---|

@@ -5,7 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-21
-**Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `adr/0001-rest-chi-openapi.md`
+**Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `adr/0001-rest-chi-grpc-internal.md`
 
 ---
 
@@ -905,7 +905,7 @@ Same as the Authentication Module (§10.1 of the Authentication PRD): Hexagonal 
 
 ## 10.2 Technology Stack
 
-Follows §10.2 of the Authentication PRD and ADR-0001: Go, `go-chi/chi` v5 + `oapi-codegen` for REST, `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Identity-specific additions:
+Follows §10.2 of the Authentication PRD and ADR-0001: Go, `go-chi/chi` v5 for REST (handwritten, no code generator), `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Identity-specific additions:
 
 | Layer | Technology | Rationale |
 |---|---|---|

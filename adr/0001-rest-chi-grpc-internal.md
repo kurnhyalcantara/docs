@@ -1,8 +1,9 @@
-# ADR-0001: REST dengan chi + OpenAPI, gRPC hanya untuk RPC internal dan streaming
+# ADR-0001: REST dengan chi, gRPC hanya untuk RPC internal dan streaming
 
 - **Status:** Diterima (2026-12-15)
 - **Tanggal:** 2026-12-15
 - **Diperbarui:** 2026-12-20 — BFF Corporate Portal adalah Next.js, BFF Bank Administration Portal adalah Laravel dan masuk allowlist port REST; konsumen `WatchSessionRevocations` dan `WatchMfaChallenge` dipindah dari BFF ke service tersendiri (PRD F-013, Fase 2)
+- **Diperbarui:** 2026-12-22 — REST tanpa code generator dan tanpa OpenAPI: `oapi-codegen` dan `openapi.yaml` dihapus; kontrak REST adalah spesifikasi endpoint di PRD §11, handler dan DTO ditulis manual (lihat "Keputusan atas pertanyaan terbuka" poin 1 dan 3). File ADR diganti nama dari `0001-rest-chi-openapi.md`.
 - **Cakupan:** PRD Modul Autentikasi §10 (Arsitektur), dengan dampak ke §11, `kingler`, `temtem`, dan `probopass`
 
 ## Konteks
@@ -31,16 +32,16 @@ Selama penerapan envelope respons sukses dan katalog `rc_*` (commit `docs` `ab5a
 ## Opsi yang dipertimbangkan
 
 ### A. Tetap grpc-gateway (status quo)
-- **Plus:** satu kontrak `.proto` untuk REST dan gRPC; sudah diimplementasikan dan dites di `kingler`/`temtem`; OpenAPI bisa di-generate dari proto.
+- **Plus:** satu kontrak `.proto` untuk REST dan gRPC; sudah diimplementasikan dan dites di `kingler`/`temtem`.
 - **Minus:** seluruh biaya pada tabel di atas tetap ada; REST selalu mengikuti batasan model gRPC.
 - **Tepat bila:** sebagian besar kapabilitas memang dibutuhkan di REST **dan** gRPC sekaligus. Menurut §10.5 kondisi ini tidak berlaku.
 
-### B. REST ditulis langsung dengan chi, kontrak OpenAPI (diusulkan)
-- REST: router `chi`, handler dari `oapi-codegen` (strict server) berdasarkan `openapi.yaml`.
+### B. REST ditulis langsung dengan chi (diusulkan)
+- REST: router `chi`, handler ditulis manual berdasarkan spesifikasi endpoint PRD §11 (tanpa code generator dan tanpa OpenAPI; lihat pembaruan 2026-12-22).
 - gRPC: hanya `InternalAuthService` dan `service` streaming.
 - Kedua adapter delivery memanggil use case yang sama.
 - **Plus:** kontrol HTTP penuh (status, header, cookie, envelope, RFC 7807) tanpa hook; tanpa loopback; RPC publik tidak ada di port gRPC; server gRPC hanya berisi yang memang perlu gRPC.
-- **Minus:** dua kontrak (OpenAPI untuk REST, proto untuk gRPC); middleware lintas-transport perlu padanan HTTP; butuh mapper domain ↔ DTO OpenAPI.
+- **Minus:** dua kontrak (spesifikasi §11 untuk REST, proto untuk gRPC); middleware lintas-transport perlu padanan HTTP; butuh mapper domain ↔ DTO REST.
 
 ### C. Connect-RPC + Vanguard
 - Satu handler Connect melayani gRPC dan REST hasil transcoding anotasi `google.api.http`, in-process tanpa loopback, dengan interceptor yang sama.
@@ -51,7 +52,7 @@ Selama penerapan envelope respons sukses dan katalog `rc_*` (commit `docs` `ab5a
 
 Opsi **B**:
 
-1. **REST publik** (seluruh endpoint §11) diimplementasikan dengan `chi` di `delivery/http`. Kontraknya `openapi.yaml` (OpenAPI 3.0.3, versi yang didukung penuh oleh `oapi-codegen` v2) di `probopass`, yang menjadi sumber kebenaran REST; type dan interface server di-generate dengan `oapi-codegen` (strict server, target chi).
+1. **REST publik** (seluruh endpoint §11) diimplementasikan dengan `chi` di `delivery/http`. Kontraknya spesifikasi endpoint di PRD §11, yang menjadi sumber kebenaran REST. Handler, DTO, dan route ditulis manual tanpa code generator; kesesuaiannya dengan §11 dijaga test handler di CI service.
 2. **gRPC** hanya untuk `InternalAuthService` (unary antar service) dan `service` streaming, di `delivery/grpc`. Kontraknya tetap `.proto` di `probopass`.
 3. RPC publik **tidak lagi** didefinisikan di `.proto`; anotasi `google.api.http` dan grpc-gateway dihapus dari modul ini.
 4. Kedua adapter memanggil use case yang sama; tidak ada logika bisnis di delivery.
@@ -66,9 +67,9 @@ Opsi **B**:
 - Server gRPC menjadi opsional per deployment (bisa dimatikan bila belum ada RPC internal/streaming yang dirilis).
 
 ### Negatif
-- **Dua kontrak.** `probopass` tidak lagi satu-satunya sumber kontrak. Diperlukan lint OpenAPI (mis. Spectral) dan deteksi breaking change OpenAPI di CI, setara `buf lint`/`buf breaking`.
+- **Dua kontrak.** Kontrak REST berada di PRD §11, bukan di `probopass`; `probopass` hanya memuat kontrak gRPC. Tidak ada lint atau deteksi breaking change otomatis untuk REST setara `buf lint`/`buf breaking`; perubahan §11 ditinjau lewat review dokumen.
 - **Middleware ganda.** Request ID, logging, recovery, autentikasi, dan pemetaan error perlu versi middleware HTTP selain interceptor gRPC. Logikanya (`apperror`, `errcatalog`, aturan status) dipakai bersama; yang ganda hanya adaptornya.
-- **Mapper tambahan:** domain ↔ DTO OpenAPI (REST) di samping domain ↔ proto (gRPC).
+- **Mapper tambahan:** domain ↔ DTO REST di samping domain ↔ proto (gRPC).
 - **Kapabilitas yang dibutuhkan di kedua transport** (mis. bila kelak `GetSessionContext` juga dibutuhkan BFF) harus didefinisikan di kedua kontrak. Aturan §10.5.1 poin 2 sudah mengantisipasi ini: satu use case, dua adapter.
 - **Pekerjaan migrasi** di `kingler`, `temtem`, `probopass`, dan PRD (lihat rencana di bawah).
 
@@ -82,27 +83,26 @@ Opsi **B**:
 
 | Lapisan | Sekarang | Usulan |
 |---|---|---|
-| Framework | grpc-gateway v2 — REST diturunkan dari `.proto` | **REST:** `go-chi/chi` v5 + `oapi-codegen` (strict server) — REST ditulis langsung dari kontrak OpenAPI. **gRPC:** `grpc-go` |
-| Tooling Kontrak | Buf (`buf lint`, `buf breaking`) | Buf untuk `.proto`; **ditambah** lint dan deteksi breaking change OpenAPI untuk `openapi.yaml` |
-| Repositori Kontrak | `probopass` — sumber kebenaran REST dan gRPC | `probopass` — tetap sumber kebenaran keduanya: `.proto` untuk gRPC (`InternalAuthService`, streaming) beserta stub Go, dan `openapi.yaml` untuk REST beserta kode hasil `oapi-codegen` |
+| Framework | grpc-gateway v2 — REST diturunkan dari `.proto` | **REST:** `go-chi/chi` v5 — REST ditulis manual mengikuti PRD §11, tanpa code generator. **gRPC:** `grpc-go` |
+| Tooling Kontrak | Buf (`buf lint`, `buf breaking`) | Buf untuk `.proto`; tidak ada tooling kontrak untuk REST |
+| Repositori Kontrak | `probopass` — sumber kebenaran REST dan gRPC | `probopass` — hanya kontrak gRPC: `.proto` (`InternalAuthService`, streaming) beserta stub Go. Kontrak REST adalah spesifikasi endpoint di PRD §11 |
 | Pustaka Platform | ... server gRPC dan gateway ... | ... server gRPC, **router dan middleware HTTP** ... |
 
 ### §10.5.2 — judul menjadi "Delivery REST dan gRPC"
 
 Paragraf pembuka diganti:
 
-> REST dan gRPC adalah dua adapter inbound terpisah di lapisan `delivery` yang memanggil use case yang sama. REST diimplementasikan dengan `chi`; kontraknya `openapi.yaml` di `probopass`, dan type serta interface server di-generate dengan `oapi-codegen`. gRPC hanya memuat `InternalAuthService` dan `service` streaming; kontraknya `.proto` di `probopass`. Tidak ada RPC yang diekspos di kedua transport kecuali kapabilitas yang memang dibutuhkan di keduanya (§10.5.1 poin 2), dan kapabilitas seperti itu didefinisikan di kedua kontrak.
+> REST dan gRPC adalah dua adapter inbound terpisah di lapisan `delivery` yang memanggil use case yang sama. REST diimplementasikan dengan `chi`; kontraknya spesifikasi endpoint di §11, dan handler serta DTO-nya ditulis manual tanpa code generator. gRPC hanya memuat `InternalAuthService` dan `service` streaming; kontraknya `.proto` di `probopass`. Tidak ada RPC yang diekspos di kedua transport kecuali kapabilitas yang memang dibutuhkan di keduanya (§10.5.1 poin 2), dan kapabilitas seperti itu didefinisikan di kedua kontrak.
 
 Struktur direktori:
 
 ```
 internal/
 └── delivery/
-    ├── http/              # router chi, middleware HTTP, implementasi strict server
-    │                      # (type dan interface hasil oapi-codegen diimpor dari probopass)
+    ├── http/              # router chi, middleware HTTP, handler REST (ditulis manual)
     ├── grpc/              # InternalAuthService + service streaming
     ├── dto/               # struktur input + aturan validasi
-    └── mapper/            # DTO OpenAPI ↔ use case, Protobuf ↔ use case
+    └── mapper/            # DTO REST ↔ use case, Protobuf ↔ use case
 ```
 
 Ketentuan delivery:
@@ -110,11 +110,11 @@ Ketentuan delivery:
 | # | Sekarang | Usulan |
 |---|---|---|
 | 1 | Delivery tipis; `delivery/rest` tidak punya handler sendiri (REST = gRPC yang diterjemahkan) | **Delivery tipis** — `delivery/http` dan `delivery/grpc` hanya memetakan request ke input use case (lewat `validator` dan `mapper`) dan hasilnya kembali ke response. Tidak ada logika bisnis di delivery. |
-| 2 | Kontrak terversi (`probopass.auth.v1`, `buf breaking`) | Tetap untuk `.proto`. **Ditambah:** REST terversi di path (`/api/v1/...`); perubahan tidak kompatibel dirilis di `/api/v2`; deteksi breaking change OpenAPI di CI. |
+| 2 | Kontrak terversi (`probopass.auth.v1`, `buf breaking`) | Tetap untuk `.proto`. **Ditambah:** REST terversi di path (`/api/v1/...`); perubahan tidak kompatibel dirilis di `/api/v2`; perubahan §11 ditinjau lewat review dokumen. |
 | 3 | Pemisahan service unary dan streaming; `InternalAuthService` tanpa anotasi HTTP | Pemisahan `service` tetap. Kalimat soal anotasi HTTP dihapus karena modul tidak lagi memakai anotasi `google.api.http`. |
 | 4 | BFF hanya lewat REST; SPIFFE ID BFF ditolak di port gRPC untuk RPC unary | **Pemisahan konsumen per port, dua arah:** port REST hanya untuk konsumen tepi (BFF, API Gateway, API Gateway internal); port gRPC unary hanya untuk service backend dalam allowlist. SPIFFE ID BFF ditolak di port gRPC unary, dan SPIFFE ID service backend ditolak di port REST (lihat "Penolakan pemanggil REST antar service"). |
 | 5 | Server gRPC selalu aktif; loopback wajib | **Dihapus dan diganti:** "Port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port. Server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis." |
-| 6 | Stub client dipublikasikan lewat `probopass` | Tetap untuk gRPC. Untuk REST, yang dipublikasikan hanya type dan interface server; tidak ada client REST, karena REST antar service tidak diizinkan. |
+| 6 | Stub client dipublikasikan lewat `probopass` | Tetap untuk gRPC. Untuk REST tidak ada kode yang dipublikasikan (tidak ada type server maupun client), karena REST tidak memakai code generator dan REST antar service tidak diizinkan. Kesesuaian handler dengan §11 dijaga test handler di CI service. |
 | 7 | Kontrak respons seragam — envelope dipasang gateway REST (`middleware.GatewayOptions`) | Envelope sukses dan dokumen RFC 7807 dirender oleh **renderer HTTP `kingler`** yang dipakai handler chi. Isi kontrak (`code`, `code_client`, `title`, `detail`, `data`; seluruh skalar string) tidak berubah. Di gRPC: message hanya payload; error lewat `ErrorInfo`. |
 
 ### §10.5.1 Aturan Pemilihan Transport
@@ -139,7 +139,7 @@ REST antar service backend dilarang. Penolakannya berlapis, dengan allowlist kon
 | 1. Mesh (penegakan utama) | `AuthorizationPolicy` Istio pada port REST, `action: ALLOW` hanya untuk SPIFFE ID BFF Corporate Portal, BFF Bank Administration Portal, API Gateway (Kong), dan API Gateway internal. Principal lain otomatis ditolak (default deny). Kebijakan per endpoint yang sudah ada di §11 (mis. `/auth/login` hanya BFF Corporate Portal, `/auth/admin/login` hanya BFF Bank Administration Portal) tetap berlaku di atasnya. | HTTP 403 dari Envoy (`RBAC: access denied`), bukan dokumen RFC 7807. Dapat diterima karena pemanggilnya service yang salah konfigurasi, bukan pengguna akhir. |
 | 2. Aplikasi (defense in depth) | Middleware HTTP `kingler` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (XFCC) yang di-set sidecar, lalu mencocokkannya dengan allowlist yang sama. Sidecar wajib dikonfigurasi `forwardClientCertDetails: SANITIZE_SET` supaya XFCC dari pemanggil tidak bisa dipalsukan. XFCC yang tidak ada atau tidak cocok ditolak. | HTTP 403 (status asli, seperti keluarga 429) dengan dokumen RFC 7807, kode baru `ERR-ACCESS-001` "Caller not allowed". |
 | 3. Observabilitas | Metrik penolakan RBAC Envoy dan log middleware (dengan SPIFFE ID pemanggil) di-alert. | Penolakan di produksi berarti ada service yang salah memilih transport; alert memastikannya ketahuan sebelum menjadi insiden. |
-| 4. Kontrak dan proses | `openapi.yaml` hanya mendeskripsikan endpoint tepi dan tidak ada client REST hasil generate yang dipublikasikan untuk service backend; `kingler` tidak menyediakan client REST antar service (padanan `ClientAppError` hanya untuk gRPC). Kebutuhan baru dari service backend diarahkan ke `InternalAuthService`. | Mencegah sejak desain, sebelum ada panggilan. |
+| 4. Kontrak dan proses | Spesifikasi REST di PRD §11 hanya mendeskripsikan endpoint tepi dan tidak ada client REST yang dipublikasikan untuk service backend; `kingler` tidak menyediakan client REST antar service (padanan `ClientAppError` hanya untuk gRPC). Kebutuhan baru dari service backend diarahkan ke `InternalAuthService`. | Mencegah sejak desain, sebelum ada panggilan. |
 
 Catatan:
 - `ERR-ACCESS-001` hanya dipakai lapisan 2. Kode ini perlu ditambahkan ke katalog error FRD §13 dan ke `rc_general`.
@@ -150,16 +150,16 @@ Catatan:
 ### Allowlist dan IP client
 
 - Isi allowlist (`server.rest_callers`) tercantum di PRD §10.5.4, termasuk `spiffe://cluster.local/ns/bank-admin/sa/bff` untuk BFF Laravel.
-- Pemanggil yang lolos allowlist wajib mengirim IP pengguna akhir di `X-Client-IP` (PRD §16.9). `kingler` perlu middleware yang membaca header ini setelah `CallerAllowlist`, dan `openapi.yaml` perlu mencantumkannya.
+- Pemanggil yang lolos allowlist wajib mengirim IP pengguna akhir di `X-Client-IP` (PRD §16.9). `kingler` perlu middleware yang membaca header ini setelah `CallerAllowlist`, dan spesifikasi §11 perlu mencantumkannya.
 
 ## Dampak di luar §10
 
 | Area | Perubahan |
 |---|---|
-| PRD §11 | Kontrak tidak berubah. Kalimat yang menyebut grpc-gateway atau gateway REST disesuaikan. Spesifikasi endpoint dipindah atau dicerminkan ke `openapi.yaml`. |
+| PRD §11 | Kontrak tidak berubah. Kalimat yang menyebut grpc-gateway atau gateway REST disesuaikan. §11 tetap menjadi spesifikasi endpoint REST dan tidak dipindah ke file kontrak lain. |
 | `kingler` | Tambah paket HTTP: router chi dengan middleware request ID, logging, recovery, auth, OTel, dan allowlist pemanggil berbasis XFCC; renderer error RFC 7807 dan envelope sukses yang memakai `apperror` + `errcatalog` (logika dari `middleware/gateway.go` dipindah, aturan `BusinessStatus`, `HTTPOverride`, `Mask` tetap). `GatewayOptions` dan `NewLoopbackClient` dideprekasi. `ClientAppError`/`UpstreamError` tetap untuk pemanggil gRPC; tidak ada padanan REST karena REST antar service dilarang. |
-| `temtem` | Template `delivery/http` dengan chi + oapi-codegen menggantikan `handler/rest.go`; `container` tidak lagi membuat koneksi loopback; server gRPC opsional. |
-| `probopass` | RPC publik `probopass.auth.v1.AuthService` dan anotasi `google.api.http` dihapus (breaking change di `buf breaking`); `InternalAuthService` dan service streaming tetap. Ditambah `openapi.yaml` Modul Autentikasi, kode hasil `oapi-codegen`, serta lint dan deteksi breaking change OpenAPI di CI. |
+| `temtem` | Template `delivery/http` dengan chi dan handler yang ditulis manual menggantikan `handler/rest.go`; `container` tidak lagi membuat koneksi loopback; server gRPC opsional. |
+| `probopass` | RPC publik `probopass.auth.v1.AuthService` dan anotasi `google.api.http` dihapus (breaking change di `buf breaking`); `InternalAuthService` dan service streaming tetap. Tidak ada kontrak maupun kode Go untuk REST di `probopass`. |
 | Infrastruktur | `AuthorizationPolicy` allowlist port REST; `forwardClientCertDetails: SANITIZE_SET` pada sidecar; alert penolakan RBAC. |
 | FRD §13 | Kode baru `ERR-ACCESS-001`. |
 
@@ -167,11 +167,16 @@ Catatan:
 
 1. Setujui ADR ini; perbarui PRD §10 dan penyesuaian §11.
 2. `kingler`: tambah paket HTTP (router, middleware, renderer); grpc-gateway tetap tersedia sampai konsumen pindah.
-3. `temtem`: ganti contoh REST ke chi + oapi-codegen; jadikan server gRPC opsional.
-4. Modul Autentikasi: tulis `openapi.yaml` dari §11, implementasikan handler HTTP. Karena modul belum dirilis, tidak perlu masa transisi dua jalur.
+3. `temtem`: ganti contoh REST ke chi dengan handler yang ditulis manual; jadikan server gRPC opsional.
+4. Modul Autentikasi: implementasikan handler HTTP dari spesifikasi §11. Karena modul belum dirilis, tidak perlu masa transisi dua jalur.
 5. `probopass`: hapus `AuthService` publik setelah langkah 4 selesai.
 
 Status pelaksanaan (2026-12-15), branch `feat/rest-chi-openapi` di tiap repositori:
+
+Status di bawah mencatat keadaan sebelum pembaruan 2026-12-22. Pekerjaan lanjutan setelah `oapi-codegen` dan OpenAPI dihapus:
+
+- `probopass`: hapus direktori `openapi/` (termasuk `openapi/auth/v1/openapi.yaml`), `gen/rest` (paket `authrestv1`), job regenerasi `gen/rest`, dan job `oasdiff` di CI.
+- `temtem`: ganti strict server `examplerestv1` dengan handler chi dan DTO yang ditulis manual, tanpa ketergantungan ke `openapi.yaml`.
 
 | Langkah | Hasil |
 |---|---|
@@ -183,7 +188,7 @@ Status pelaksanaan (2026-12-15), branch `feat/rest-chi-openapi` di tiap reposito
 
 ## Keputusan atas pertanyaan terbuka
 
-1. **Lokasi `openapi.yaml`:** di `probopass`, bersama `.proto`, sehingga `probopass` tetap menjadi satu-satunya repositori kontrak.
+1. **Kontrak REST:** semula `openapi.yaml` di `probopass`. Diubah 2026-12-22: OpenAPI tidak dipakai. Kontrak REST adalah spesifikasi endpoint di PRD §11 modul masing-masing; `probopass` hanya memuat kontrak gRPC.
 2. **Pemanggil REST antar service:** tidak diizinkan. Penolakan berlapis seperti dijelaskan di bagian "Penolakan pemanggil REST antar service"; tidak ada client REST antar service di `kingler`.
-3. **Generator:** `oapi-codegen` (strict server, target chi).
+3. **Generator:** semula `oapi-codegen` (strict server, target chi). Diubah 2026-12-22: REST **tidak memakai code generator**. Handler, DTO, dan route ditulis manual mengikuti §11, dan kesesuaiannya dijaga test handler (lihat poin 1). Code generator tetap dipakai untuk stub gRPC.
 4. **Bahasa:** ADR hanya dalam bahasa Indonesia. Perubahan diterapkan ke PRD versi ID dan EN.

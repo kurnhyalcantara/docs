@@ -894,11 +894,11 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Independently 
 | Layer | Technology | Rationale |
 |---|---|---|
 | Runtime | Go 1.26+ | Performance, low memory footprint, single static binary deployment |
-| Framework | `go-chi/chi` v5 + `oapi-codegen` (strict server); `grpc-go` | REST is written directly from the OpenAPI contract with the chi router; gRPC only for service-to-service internal RPCs and streaming (see ADR-0001) |
+| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (see ADR-0001) |
 | API Protocol (primary) | REST/JSON over HTTPS | All unary (request–response) interactions; easiest to consume for BFFs, mobile apps, and the API gateway |
 | API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §10.5 |
-| Contract Tooling | Buf (`buf lint`, `buf breaking`); OpenAPI lint and diff | Linting and breaking-change detection for the `.proto` and `openapi.yaml` contracts |
-| Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts and generated Go code: `openapi.yaml` for REST, `.proto` for gRPC |
+| Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection for the `.proto` contracts |
+| Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts: `.proto` for gRPC with the generated Go stubs |
 | Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
 | Database | PostgreSQL 16 | ACID compliance, strong encryption extensions |
 | Cache / Session | Redis 7 (Cluster) | Low-latency token validation and revocation list |
@@ -953,7 +953,7 @@ The Authentication Module **no longer follows a gRPC-first approach**. Transport
 
 ### 10.5.2 REST and gRPC Delivery
 
-REST and gRPC are two separate inbound adapters in the `delivery` layer that call the same use cases (see ADR-0001). REST is implemented with `chi`; its contract is `openapi.yaml` in the `probopass` repository, and the types and server interface are generated with `oapi-codegen` (strict server, chi target). gRPC carries only `InternalAuthService` and the streaming `service`s; its contract is `.proto` in `probopass`. Public RPCs are not defined in `.proto`, and there are no `google.api.http` annotations. A capability genuinely needed on both transports (§10.5.1 rule 2) is defined in both contracts and served by the same use case. Contracts are not kept in the service repository: `openapi.yaml`, `.proto`, and the generated Go code live in `probopass`.
+REST and gRPC are two separate inbound adapters in the `delivery` layer that call the same use cases (see ADR-0001). REST is implemented with `chi`; its contract is the endpoint specification in §11. REST uses neither a code generator nor a separate contract file: handlers, request/response DTOs, and route registration are handwritten in the service, following §11. gRPC carries only `InternalAuthService` and the streaming `service`s; its contract is `.proto` in `probopass`. Public RPCs are not defined in `.proto`, and there are no `google.api.http` annotations. A capability genuinely needed on both transports (§10.5.1 rule 2) is defined in both contracts and served by the same use case. gRPC contracts are not kept in the service repository: `.proto` and the generated gRPC stubs live in `probopass`.
 
 ```
 auth-service/
@@ -965,19 +965,19 @@ auth-service/
     ├── repository/            # ports + outbound adapters (PostgreSQL, Redis, Kafka, Vault, Identity client, response code catalog)
     ├── validator/             # input validation → business-coded errors
     └── delivery/
-        ├── http/              # chi router, HTTP middleware, oapi-codegen strict server implementation
+        ├── http/              # chi router, HTTP middleware, REST handlers (handwritten)
         ├── grpc/              # InternalAuthService + streaming services
         ├── dto/               # input structures + validation rules
-        └── mapper/            # OpenAPI DTO ↔ use case, Protobuf ↔ use case
+        └── mapper/            # REST DTO ↔ use case, Protobuf ↔ use case
 ```
 
 Delivery rules:
 1. **Thin delivery** — `delivery/http` and `delivery/grpc` only map requests to use case input (through `validator` and `mapper`) and the result back to the response. No business logic in delivery.
-2. **Versioned contract** — REST is versioned in the path (`/api/v1/...`); incompatible changes ship under `/api/v2`. Protobuf packages are named `probopass.auth.v1`; incompatible changes ship in a new versioned package (`probopass.auth.v2`). CI runs linting and breaking-change detection for both (`buf lint`/`buf breaking` for `.proto`, OpenAPI lint and diff for `openapi.yaml`).
+2. **Versioned contract** — REST is versioned in the path (`/api/v1/...`); incompatible changes ship under `/api/v2`. Protobuf packages are named `probopass.auth.v1`; incompatible changes ship in a new versioned package (`probopass.auth.v2`). CI runs `buf lint` and `buf breaking` for `.proto`. REST has no automated breaking-change detection: changes to §11 are reviewed as document changes, and incompatible changes must ship under a new path version.
 3. **Separate unary and streaming services** — service-to-service unary RPCs live in their own Protobuf `service` (e.g. `probopass.auth.v1.InternalAuthService`), separate from the streaming `service`. This separation makes per-caller-group authorization easier to enforce (see §10.5.4).
 4. **Consumers separated per port, both ways** — the REST port serves only edge consumers: the Corporate Portal BFF, the Bank Administration Portal BFF, the API Gateway (including token introspection), and the internal API Gateway (authenticated Bank Administration Portal calls). The unary gRPC port serves only allowlisted backend services. BFF SPIFFE IDs are rejected on the unary gRPC port, and backend-service SPIFFE IDs are rejected on the REST port (see §10.5.4). Both are enforced by a per-port Istio `AuthorizationPolicy` and re-checked in the application (defense in depth).
 5. **Separate ports, optional gRPC server** — the REST port and the gRPC port are separate so access policy can be set per port. REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
-6. **Generated code is published** — gRPC stubs (Go) and the REST types and server interface generated by `oapi-codegen` are published through the `probopass` module, so services do not regenerate them. No REST client is published for backend services, because service-to-service REST is not allowed.
+6. **Code generation for gRPC only** — gRPC stubs (Go) are published through the `probopass` module, so services do not regenerate them. REST uses no code generator, and `probopass` publishes no Go code for REST, neither server types nor a client (service-to-service REST is not allowed). Handler conformance to §11 (paths, methods, request/response fields, HTTP status, and response codes) is enforced by handler tests in the service's CI.
 7. **Uniform response contract** — REST responses are rendered by the `kingler` HTTP renderer: the success envelope (`code` and `code_client` set to `"00"`, `title` and `detail` from the response code catalog, the payload under `data`, `{}` when there is none) and RFC 7807 documents for errors. gRPC messages carry only the payload; gRPC errors carry the business code in `ErrorInfo`. All scalar fields in the contract are of type `string` (see §11).
 
 ### 10.5.3 Candidate gRPC RPCs (Illustrative)
