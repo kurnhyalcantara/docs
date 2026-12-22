@@ -70,7 +70,7 @@ Opsi **B**:
 - **Dua kontrak.** Kontrak REST berada di PRD §11, bukan di `probopass`; `probopass` hanya memuat kontrak gRPC. Tidak ada lint atau deteksi breaking change otomatis untuk REST setara `buf lint`/`buf breaking`; perubahan §11 ditinjau lewat review dokumen.
 - **Middleware ganda.** Request ID, logging, recovery, autentikasi, dan pemetaan error perlu versi middleware HTTP selain interceptor gRPC. Logikanya (`apperror`, `errcatalog`, aturan status) dipakai bersama; yang ganda hanya adaptornya.
 - **Mapper tambahan:** domain ↔ DTO REST di samping domain ↔ proto (gRPC).
-- **Kapabilitas yang dibutuhkan di kedua transport** (mis. bila kelak `GetSessionContext` juga dibutuhkan BFF) harus didefinisikan di kedua kontrak. Aturan §10.5.1 poin 2 sudah mengantisipasi ini: satu use case, dua adapter.
+- **Kapabilitas yang dibutuhkan di kedua transport** (mis. RPC internal yang kelak juga dibutuhkan BFF) harus didefinisikan di kedua kontrak. Aturan §10.5.1 poin 2 sudah mengantisipasi ini: satu use case, dua adapter.
 - **Pekerjaan migrasi** di `kingler`, `temtem`, `probopass`, dan PRD (lihat rencana di bawah).
 
 ## Rincian perubahan §10

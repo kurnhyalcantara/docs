@@ -705,7 +705,7 @@ Aturan login dengan kata sandi awal:
 ## 8.6 Manajemen Token
 
 **FR-TOKEN-001: Struktur Access Token**
-JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `device_id`, `scope`, `corporate_id`.
+JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `scope`, `corporate_id`. Klaim `amr` (RFC 8176) berisi metode autentikasi yang dipakai pada sesi: kata sandi → `pwd`, `TOTP` → `otp`, `SMS_OTP` (kanal SMS maupun WhatsApp) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, kode pemulihan → `otp`, ditambah `mfa` bila lebih dari satu faktor dipakai. Nilainya diambil dari sesi, sehingga tetap sama setelah refresh. Token client credentials (FR-TOKEN-008) memiliki `amr` kosong (`[]`).
 
 `expires_in` pada response dihitung dari `exp - iat` (detik), bukan konstanta 900, agar jadwal refresh proaktif client (FR-SESSION-005) mengikuti masa berlaku yang sebenarnya. Bila `absolute_expires_at - iat` di bawah ambang sisa minimum (FR-SESSION-002), token tidak diterbitkan.
 
@@ -987,7 +987,6 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 |---|---|---|---|
 | Unary (antar service) | `ForceLogout` | Fraud Context | Perintah logout paksa atas seluruh sesi principal ketika terdeteksi fraud (command masuk dari Fraud, lihat §6) |
 | Unary (antar service) | `LockAccount` | Fraud Context | Penguncian akun atas instruksi Fraud Context |
-| Unary (antar service) | `GetSessionContext` | Service domain backend | Mengambil konteks sesi (principal, AAL, metode autentikasi) untuk keputusan otorisasi di service lain |
 | Server streaming | `WatchSessionRevocations` | Service konsumen stream (Fase 2, F-013), API Gateway | Mendorong notifikasi pencabutan sesi/token (logout paksa dari Fraud Context, pencabutan oleh pengguna) secara real-time tanpa polling |
 | Server streaming | `WatchMfaChallenge` | Service konsumen stream (Fase 2, F-013) | Menunggu hasil persetujuan push MFA dari aplikasi Mobile Approval tanpa long-polling |
 | Client streaming | `BulkRevokeSessions` | Ditunda — belum ada konsumen pada Fase 1 | Mengunggah daftar sesi/pengguna dalam jumlah besar untuk dicabut, dibalas satu ringkasan hasil. Diimplementasikan saat Bank Administration Portal membutuhkan pencabutan massal; konsumennya BFF portal tersebut |
@@ -1288,6 +1287,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
     "jti": "token_abc123...",
     "session_id": "sess_01H9XZ7K2...",
     "aal": "AAL2",
+    "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
     "corporate_id": "corp_abc123...",
     "scope": "read:payments write:payments"
@@ -2597,7 +2597,35 @@ Fase 1: aturan statis. Fase 2: penilaian risiko berbasis ML dari Fraud Context.
 - Kebijakan jaringan membatasi layanan mana yang boleh memanggil Modul Autentikasi
 - Endpoint admin mensyaratkan klaim scope yang lebih tinggi di dalam Access Token, bukan sekadar kedekatan jaringan
 
-## 16.13 Ringkasan Keputusan Keamanan
+## 16.13 Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
+
+API Gateway (Kong) memvalidasi Access Token pada setiap request (FR-TOKEN-002, daftar pencabutan `jti` pada FR-TOKEN-005, atau introspeksi FR-TOKEN-006), lalu meneruskan klaimnya ke service di belakangnya dalam satu header `X-Authenticated-User` berisi JSON. Header ini adalah sumber identitas pengguna bagi service domain: service tidak memverifikasi JWT sendiri (§16.3) dan tidak memanggil Authentication untuk mengambil konteks sesi.
+
+```
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aal":"AAL2","amr":["pwd","otp","mfa"],"scope":"read:payments write:payments"}
+```
+
+| Field | Sumber klaim | Keterangan |
+|---|---|---|
+| `identity_id` | `sub` | Wajib. Principal yang terautentikasi (pengguna atau API client) |
+| `corporate_id` | `corporate_id` | Kosong untuk realm bank |
+| `session_id` | `session_id` | Kosong untuk token client credentials (FR-TOKEN-008) |
+| `device_id` | `device_id` | Kosong bila token tidak terikat perangkat |
+| `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
+| `amr` | `amr` | Array string, nilai RFC 8176 (FR-TOKEN-001) |
+| `scope` | `scope` | Dipisah spasi |
+
+Seluruh nilai bertipe string (kecuali `amr`, array string), sesuai konvensi kontrak §11. Field yang kosong diisi `""`, bukan dihilangkan.
+
+Ketentuan:
+1. **Header dari client dibuang.** Kong menghapus `X-Authenticated-User` yang dikirim client sebelum menambahkan nilainya sendiri. Request ke endpoint yang mensyaratkan token, tetapi tokennya tidak valid, ditolak di Kong dan tidak diteruskan.
+2. **Dipercaya hanya dari API Gateway.** Header tidak ditandatangani, sehingga service hanya memercayainya bila pemanggil langsungnya API Gateway, dibuktikan lewat SPIFFE ID dengan allowlist per port seperti §10.5.4. Di `kingler`, middleware `httpapi.AuthenticatedUser` dipasang setelah `CallerAllowlist`.
+3. **Header tidak sah ditolak.** Header yang tidak ada, muncul lebih dari sekali, bukan JSON yang valid, atau `identity_id`-nya kosong membuat request ditolak sebagai tidak terautentikasi (HTTP 401). Service tidak jatuh kembali ke membaca `Authorization`.
+4. **Propagasi antar service.** Bila service A memanggil service B lewat gRPC dalam rangka request pengguna, A meneruskan JSON yang sama tanpa diubah sebagai metadata gRPC `x-authenticated-user`. B memercayainya hanya dari service backend dalam allowlist port gRPC-nya. Service tidak boleh membuat atau mengubah konteks pengguna sendiri.
+5. **Pemrosesan asinkron.** Consumer Kafka dan job terjadwal tidak memiliki header ini. Konteks pengguna yang dibutuhkan dibawa di payload event.
+6. **Kesegaran.** Isi header mencerminkan token yang divalidasi pada request itu. Token yang dicabut berhenti diteruskan begitu `jti`-nya masuk daftar pencabutan (FR-TOKEN-005); tidak ada cache konteks sesi di service domain.
+
+## 16.14 Ringkasan Keputusan Keamanan
 
 | Keputusan | Pilihan | Alasan | Trade-off |
 |---|---|---|---|
@@ -2609,6 +2637,7 @@ Fase 1: aturan statis. Fase 2: penilaian risiko berbasis ML dari Fraud Context.
 | Perlindungan CSRF | SameSite + header khusus | Ringan, efektif untuk peramban modern | Celah pada peramban lawas |
 | Rate limiting | Sliding window Redis | Penegakan akurat dan berlatensi rendah | Ketergantungan pada ketersediaan Redis |
 | Manajemen rahasia | Vault (didukung HSM untuk kunci penandatangan) | Cloud-agnostic, dapat diaudit, dapat dirotasi | Kompleksitas operasional |
+| Konteks pengguna ke service domain | Header `X-Authenticated-User` (JSON) dari API Gateway | Tidak ada panggilan ke Authentication per request; service tidak memegang secret JWT | Header tidak ditandatangani, sehingga bergantung pada allowlist SPIFFE ID dan penghapusan header kiriman client |
 
 ---
 

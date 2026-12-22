@@ -706,7 +706,7 @@ Login rules with an initial password:
 ## 8.6 Token Management
 
 **FR-TOKEN-001: Access Token Structure**
-JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `device_id`, `scope`, `corporate_id`.
+JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `scope`, `corporate_id`. The `amr` claim (RFC 8176) lists the authentication methods used in the session: password → `pwd`, `TOTP` → `otp`, `SMS_OTP` (SMS or WhatsApp channel) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, recovery code → `otp`, plus `mfa` when more than one factor was used. It is taken from the session, so it stays the same after a refresh. Client credentials tokens (FR-TOKEN-008) have an empty `amr` (`[]`).
 
 `expires_in` in the response is computed as `exp - iat` (seconds), not a constant 900, so the client's proactive refresh schedule (FR-SESSION-005) follows the real lifetime. If `absolute_expires_at - iat` is below the minimum remaining threshold (FR-SESSION-002), no token is issued.
 
@@ -988,7 +988,6 @@ The list below is **not a scope commitment** for this release; it only illustrat
 |---|---|---|---|
 | Unary (service-to-service) | `ForceLogout` | Fraud Context | Force logout of all of a principal's sessions when fraud is detected (inbound command from Fraud, see §6) |
 | Unary (service-to-service) | `LockAccount` | Fraud Context | Account lock on instruction from the Fraud Context |
-| Unary (service-to-service) | `GetSessionContext` | Backend domain services | Fetch session context (principal, AAL, authentication method) for authorization decisions in other services |
 | Server streaming | `WatchSessionRevocations` | Stream consumer service (Phase 2, F-013), API Gateway | Push session/token revocation notifications (force logout from Fraud Context, user revocation) in real time without polling |
 | Server streaming | `WatchMfaChallenge` | Stream consumer service (Phase 2, F-013) | Wait for the push-MFA approval result from the Mobile Approval app without long-polling |
 | Client streaming | `BulkRevokeSessions` | Deferred — no consumer in Phase 1 | Upload a large list of sessions/users to revoke, answered with one result summary. Implemented once the Bank Administration Portal needs bulk revocation; the consumer is its BFF |
@@ -1289,6 +1288,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
     "jti": "token_abc123...",
     "session_id": "sess_01H9XZ7K2...",
     "aal": "AAL2",
+    "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
     "corporate_id": "corp_abc123...",
     "scope": "read:payments write:payments"
@@ -2597,7 +2597,35 @@ Phase 1: static rules. Phase 2: ML-based risk scoring from Fraud Context.
 - Network policies restrict which services can call Authentication Module
 - Admin endpoints require elevated scope claims in Access Token, not just network proximity
 
-## 16.13 Security Decision Summary
+## 16.13 User Context from the API Gateway (`X-Authenticated-User`)
+
+The API Gateway (Kong) validates the Access Token on every request (FR-TOKEN-002, the `jti` revocation list in FR-TOKEN-005, or introspection in FR-TOKEN-006), then forwards its claims to the services behind it in a single `X-Authenticated-User` header containing JSON. This header is the source of user identity for domain services: services do not verify JWTs themselves (§16.3) and do not call Authentication to fetch session context.
+
+```
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aal":"AAL2","amr":["pwd","otp","mfa"],"scope":"read:payments write:payments"}
+```
+
+| Field | Source claim | Notes |
+|---|---|---|
+| `identity_id` | `sub` | Required. The authenticated principal (user or API client) |
+| `corporate_id` | `corporate_id` | Empty for the bank realm |
+| `session_id` | `session_id` | Empty for client credentials tokens (FR-TOKEN-008) |
+| `device_id` | `device_id` | Empty when the token is not bound to a device |
+| `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
+| `amr` | `amr` | String array, RFC 8176 values (FR-TOKEN-001) |
+| `scope` | `scope` | Space-separated |
+
+All values are strings (except `amr`, a string array), following the §11 contract convention. Empty fields are set to `""`, not omitted.
+
+Rules:
+1. **Client-supplied header is dropped.** Kong removes any `X-Authenticated-User` sent by the client before adding its own. A request to an endpoint that requires a token, but whose token is invalid, is rejected at Kong and not forwarded.
+2. **Trusted only from the API Gateway.** The header is not signed, so a service trusts it only when its direct caller is the API Gateway, proven by SPIFFE ID with a per-port allowlist as in §10.5.4. In `kingler`, the `httpapi.AuthenticatedUser` middleware runs after `CallerAllowlist`.
+3. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
+4. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it only from backend services in its gRPC port allowlist. A service must not create or modify user context itself.
+5. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
+6. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list (FR-TOKEN-005); domain services keep no session context cache.
+
+## 16.14 Security Decision Summary
 
 | Decision | Choice | Rationale | Trade-off |
 |---|---|---|---|
@@ -2609,6 +2637,7 @@ Phase 1: static rules. Phase 2: ML-based risk scoring from Fraud Context.
 | CSRF protection | SameSite + custom header | Lightweight, effective for modern browsers | Legacy browser gap |
 | Rate limiting | Redis sliding window | Accurate, low-latency enforcement | Redis availability dependency |
 | Secret management | Vault (HSM-backed for signing keys) | Cloud-agnostic, auditable, rotatable | Operational complexity |
+| User context for domain services | `X-Authenticated-User` header (JSON) from the API Gateway | No call to Authentication per request; services hold no JWT secret | Header is unsigned, so it relies on the SPIFFE ID allowlist and on dropping client-supplied headers |
 
 ---
 
