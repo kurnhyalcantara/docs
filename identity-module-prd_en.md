@@ -376,7 +376,7 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
 ### Identity → Authentication
 **Relationship:** Customer/Supplier with Identity as Upstream (Supplier), exposed as an Open Host Service with a Published Language. Authentication consumes it through its own Anti-Corruption Layer (`IdentityRef`, `LoginIdentifier`), so Identity schema changes do not propagate into Authentication.
 
-**Resolution contract (synchronous, mesh-internal gRPC):**
+**Resolution contract (synchronous, internal gRPC):**
 - `ResolveIdentity(company_code, username) -> IdentityRef | NOT_FOUND` for the corporate realm; `ResolveIdentity(realm = BANK, username)` for the bank realm.
 - `ResolveClient(client_id) -> IdentityRef | NOT_FOUND` for the Client Credentials flow.
 - `IdentityRef` contains `identity_id`, `principal_type`, `corporate_id` (empty for the bank realm), and `effective_status`. This `corporate_id` is the source of the `corporate_id` claim in the access token.
@@ -400,7 +400,7 @@ Administration policy read from Corporate: the number of signers required (Phase
 ### Identity ↔ Authorization / Role Management
 **Relationship:** Two-way.
 - **Events (Identity Upstream):** Authorization subscribes to `IdentityCreated`, `IdentityDeactivated`, and `IdentityAnonymized` to create or clean up role assignments.
-- **Permission check (Authorization Upstream, Customer/Supplier):** Identity calls `CheckPermission(identity_id, action, corporate_id)` (mesh-internal gRPC) through an Anti-Corruption Layer on every `SubmitChangeRequest`, `SignChangeRequest`, and `RejectChangeRequest`, with actions such as `identity.request.submit` and `identity.request.sign`. Results are not cached, so revocation of maker/signer rights takes effect immediately.
+- **Permission check (Authorization Upstream, Customer/Supplier):** Identity calls `CheckPermission(identity_id, action, corporate_id)` (internal gRPC) through an Anti-Corruption Layer on every `SubmitChangeRequest`, `SignChangeRequest`, and `RejectChangeRequest`, with actions such as `identity.request.submit` and `identity.request.sign`. Results are not cached, so revocation of maker/signer rights takes effect immediately.
 - **When Authorization is unavailable:** maker-signer actions are rejected (fail secure) with a retryable error. Identity resolution for login is unaffected because it does not depend on Authorization.
 - `scope` in the access token may still be used by the API Gateway for coarse filtering (e.g., only corporate portal tokens may reach Identity admin endpoints), but it is not the basis for maker-signer decisions.
 
@@ -714,7 +714,7 @@ BANK_ADMINISTRATORs are created, changed, suspended, and deactivated through mak
 - Bank-assisted requests are visible to the corporate's admins (read-only) and trigger a notification to all active admins of that corporate.
 
 **FR-BANK-004: Break-Glass Bootstrap**
-- An administrative command `identity-service bootstrap-bank-admins`, run from an Identity pod on the internal network; there is no REST or gRPC endpoint for it.
+- An administrative command `identity-service bootstrap-bank-admins`, run inside the Identity container (`docker compose exec`); there is no REST or gRPC endpoint for it.
 - Can only run when the bank realm has fewer than two ACTIVE BANK_ADMINISTRATORs.
 - Creates exactly two BANK_ADMINISTRATORs at once; must cite the written approval numbers of two officers (e.g., CISO and Head of Operations).
 - Emits `BreakGlassBootstrapExecuted` and an alert to the security team.
@@ -905,21 +905,21 @@ Follows §2 of the Platform Conventions: Hexagonal Architecture (Ports and Adapt
 
 ## 10.2 Technology Stack
 
-Follows §3 of the Platform Conventions: Go, `go-chi/chi` v5 for REST (handwritten, no code generator), `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Identity-specific additions:
+Follows §3 of the Platform Conventions: Go, `go-chi/chi` v5 for REST (handwritten, no code generator), `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Kong, Docker Compose, OpenTelemetry. Identity-specific additions:
 
 | Layer | Technology | Rationale |
 |---|---|---|
 | Column encryption | Vault Transit Engine (envelope encryption) | Personal data (NIK, email, mobile, request payloads) is encrypted in the application; keys never sit in the database |
 | Blind index | HMAC-SHA256 with a key from Vault | Uniqueness lookups for email, mobile, and username tombstones without storing searchable plain values |
-| Scheduler | Internal job with leader election (PostgreSQL advisory lock) | Request expiry, dormancy, retention; only one replica runs it |
+| Scheduler | Internal job with leader election (PostgreSQL advisory lock) | Request expiry, dormancy, retention; only one instance runs it |
 
 ## 10.3 Statelessness Design
 
-All pods are stateless:
+All containers are stateless:
 - **Identities, requests, contacts, corporate projection** → PostgreSQL
 - **Contact verification rate limit counters** → Redis
 - **Encryption and HMAC keys** → Vault (HMAC key cached in memory; encryption through Transit)
-- Identity resolution is served directly from PostgreSQL (read replicas may be used, with monitored replication lag); the resolution cache lives on the Authentication side (R-003 of the Authentication PRD)
+- Identity resolution is served directly from PostgreSQL; the resolution cache lives on the Authentication side (R-003 of the Authentication PRD)
 
 ## 10.4 Outbox and Inbox Pattern
 
@@ -937,7 +937,7 @@ Transport, contract, and port rules follow §4 of the Platform Conventions:
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `CheckPermission`, `HasProduct`, `SendSecureMessage` | Outbound gRPC | Identity as client |
 
-- The REST port only accepts the SPIFFE IDs of the public and internal API Gateways; the gRPC port only accepts the SPIFFE IDs of Authentication, Notification, and Fraud/Risk. Per-RPC allowlist: `ResolveIdentity`/`ResolveClient` only Authentication; `SuspendIdentity` only Fraud/Risk. Caller authorization follows §5 of the Platform Conventions: the REST port is layered (mesh and application), the gRPC port uses the Istio `AuthorizationPolicy` per RPC alone.
+- The REST port is only for Kong; the gRPC port is only for Authentication, Notification, and Fraud/Risk. Callers per RPC: `ResolveIdentity`/`ResolveClient` only Authentication; `GetContactPoints` only Notification and Authentication; `SuspendIdentity` only Fraud/Risk. This is a design rule (§5.2 of the Platform Conventions); Docker Compose has no network enforcement, so any container on the internal network can technically call any RPC.
 - The REST caller's identity comes from the `X-Authenticated-User` header forwarded by the API Gateway (§6 of the Platform Conventions); Identity rejects requests without a valid header.
 - Error handling, code parity, and observability follow §8 of the Platform Conventions.
 
@@ -1611,7 +1611,7 @@ sequenceDiagram
     alt cache hit (5-minute TTL)
         RD-->>AS: IdentityRef
     else cache miss
-        AS->>ID: ResolveIdentity(CORPORATE, company_code, username) [gRPC, mTLS]
+        AS->>ID: ResolveIdentity(CORPORATE, company_code, username) [gRPC]
         ID->>DB: Corporate projection by company_code + identity by username
         alt missing / corporate CLOSED / ANONYMIZED
             ID-->>AS: NOT_FOUND
@@ -1709,7 +1709,7 @@ sequenceDiagram
     participant KB as Kafka
     participant AS as Auth Service
 
-    FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC, mTLS]
+    FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC]
     ID->>ID: Status SUSPENDED (FRAUD); version +1
     ID->>KB: IdentitySuspended
     ID-->>FR: SUSPENDED
@@ -1759,7 +1759,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant OP as Operator (dual custody)
-    participant ID as Identity Service (pod)
+    participant ID as Identity Service (container)
     participant KB as Kafka
     participant AS as Auth Service
     participant SEC as Security Team
@@ -1789,7 +1789,7 @@ sequenceDiagram
 | Cross-corporate contact enumeration | Corporate A's admin checks whether an email is registered at another corporate | Generic uniqueness error and rate limiting (§16.5) |
 | Personal data leak | Database or log dump | Column encryption, HMAC blind index, no personal data in logs (§16.4) |
 | Break-glass abuse | An operator creates Bank Administrators outside procedure | Only when bank admins < 2, two-officer approval, security alert (§16.8) |
-| Spoofed internal caller | Another service calls `SuspendIdentity` or `ResolveIdentity` | Mesh mTLS and per-RPC SPIFFE allowlist (§16.3) |
+| Spoofed internal caller | Another service calls `SuspendIdentity` or `ResolveIdentity` | Accepted risk: the internal Docker network is trusted and there is no real customer data (§5.1 of the Platform Conventions). `SuspendIdentity` is still audited with its `case_ref` |
 
 ## 16.2 Dual Control and Segregation of Duties
 
@@ -1800,8 +1800,8 @@ sequenceDiagram
 
 ## 16.3 Caller Authentication and Authorization
 
-- **REST:** only from the public/internal API Gateways (SPIFFE allowlist). The caller's identity comes from the `X-Authenticated-User` header (§6 of the Platform Conventions): `identity_id`, `corporate_id`, `aud`, `aal`. `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
-- **gRPC:** per-RPC SPIFFE allowlist (§10.5). `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication.
+- **REST:** only from the public/internal API Gateways (§5 of the Platform Conventions). The caller's identity comes from the `X-Authenticated-User` header (§6 of the Platform Conventions): `identity_id`, `corporate_id`, `aud`, `aal`. `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
+- **gRPC:** callers per RPC (§10.5), as a design rule without network enforcement. `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication.
 - **Action authorization:** `CheckPermission` with Authorization to submit, sign, reject, and reveal ID numbers. Fail secure when Authorization is unavailable.
 - **Caller status:** a caller whose identity is no longer ACTIVE is rejected even if their token is still valid, because Identity checks the caller's status in its own database on every write action.
 
@@ -1834,13 +1834,13 @@ sequenceDiagram
 
 ## 16.7 Verification Codes and Secure Channel
 
-- Verification codes are generated with a CSPRNG, stored as a hash, and sent directly to Notification through gRPC `SendSecureMessage` (mTLS), not through Kafka (BR-IDN-011).
+- Verification codes are generated with a CSPRNG, stored as a hash, and sent directly to Notification through gRPC `SendSecureMessage`, not through Kafka (BR-IDN-011).
 - Codes can only be used by the identity's owner in an authenticated session; attempts and resends are limited (FR-CONTACT-003).
 - Notification does not keep secure message contents in logs or message archives.
 
 ## 16.8 Break-Glass Controls
 
-- The command exists only in the Identity image and is run through pod access that requires separate Kubernetes access approval.
+- The command exists only in the Identity image and is run through `docker compose exec` by the machine owner.
 - The precondition is checked inside the command (ACTIVE bank admins < 2) and cannot be bypassed with a flag.
 - Every execution produces `BreakGlassBootstrapExecuted`, a critical alert to the security team, and must be reviewed within 1 business day.
 
@@ -1880,13 +1880,12 @@ Counters are kept in Redis; if Redis is unavailable, contact verification and `r
 | `GetContactPoints` P95 latency | < 30 ms |
 | REST query (list/detail) P95 latency | < 300 ms |
 | Request submission and signing P95 latency | < 500 ms (including `CheckPermission`) |
-| Resolution throughput | 2,000 resolutions/second sustained per pod |
+| Resolution throughput | 2,000 resolutions/second sustained per instance |
 | Deactivation → force logout | < 1 minute from signing to session revocation (p99) |
 
 ## 17.2 Scalability
 
-- Stateless pods with a Horizontal Pod Autoscaler on CPU and Kafka consumer lag.
-- Resolution can be served by PostgreSQL read replicas; replication lag > 1 second moves resolution to the primary.
+- Stateless containers, so more than one instance can run without code changes.
 - Kafka is partitioned by `identity_id` (or `corporate_id` for corporate-level events).
 - Bulk operations (dormancy, corporate closure, anonymization) run in batches of 500 identities so they do not lock tables or flood Authentication.
 
@@ -1894,9 +1893,9 @@ Counters are kept in Redis; if Redis is unavailable, contact verification and `r
 
 | Component | SLA | Strategy |
 |---|---|---|
-| Identity Service (resolution path) | 99.99% | Multi-AZ, minimum N+2 pod replicas |
+| Identity Service (resolution path) | 99.99% | One container, `restart: unless-stopped`, and a healthcheck |
 | Identity Service (admin REST) | 99.9% | Same; may degrade when dependencies are unavailable |
-| PostgreSQL | 99.99% | Patroni HA (primary + 2 replicas), failover < 30 seconds |
+| PostgreSQL | 99.99% | One container with a persistent volume |
 
 **Degraded modes:**
 
@@ -1985,7 +1984,7 @@ Follows §17.7 and §17.8 of the Authentication PRD. Identity PostgreSQL backups
 
 **Risk:** An Identity outage prevents Authentication from resolving identities.
 **Likelihood:** Low | **Impact:** High
-**Mitigation:** 5-minute cache in Authentication (R-003 of the Authentication PRD); a resolution path with no dependency on Vault, Authorization, or other contexts; 99.99% SLA with N+2 replicas.
+**Mitigation:** 5-minute cache in Authentication (R-003 of the Authentication PRD); a resolution path with no dependency on Vault, Authorization, or other contexts; 99.99% SLA.
 
 ## R-005: Authorization Unavailability Halts Maker-Signer
 

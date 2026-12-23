@@ -355,7 +355,7 @@ The single most important architectural decision is the separation between **Aut
 
 ### Authentication → Notification Context
 **Relationship:** Authentication is Upstream. There are two delivery paths:
-- **Secret messages** — SMS/WhatsApp OTP (FR-MFA-004), password reset links (FR-PWD-004), and initial passwords (FR-PWD-008) — are sent through a direct gRPC `SendSecureMessage` call to Notification (mTLS, SPIFFE allowlist). Their content is never placed in Kafka events, logs, or Notification's message archive. Identity uses the same pattern for contact verification codes (Identity PRD §16.7).
+- **Secret messages** — SMS/WhatsApp OTP (FR-MFA-004), password reset links (FR-PWD-004), and initial passwords (FR-PWD-008) — are sent through a direct gRPC `SendSecureMessage` call to Notification (internal gRPC; callers restricted per §5 of the Platform Conventions). Their content is never placed in Kafka events, logs, or Notification's message archive. Identity uses the same pattern for contact verification codes (Identity PRD §16.7).
 - **Ordinary notices** — security alerts, new device, lockout, force logout — are triggered by asynchronous Kafka events.
 
 A Notification failure does not cause authentication to fail. `SendSecureMessage` is called with a short timeout and bounded retries; if it still fails, the occurrence is logged and alerted, and the user can request a resend (OTP, forgot password). API client `client_secret`s are never sent through Notification (FR-TOKEN-008).
@@ -473,7 +473,7 @@ An unknown `company_code` must produce a response, status code, and timing profi
 
 **FR-LOGIN-001a: Login Caller Identity**
 Each client has its own login endpoint (§11.1). The client's identity is determined by the endpoint and proof of the caller, never by a value in the request body:
-- `/auth/login` accepts only the Corporate Portal BFF (Next.js), and `/auth/admin/login` accepts only the Bank Administration Portal BFF (Laravel). Both are proven by SPIFFE ID over mesh mTLS.
+- `/auth/login` accepts only the Corporate Portal BFF (Next.js), and `/auth/admin/login` accepts only the Bank Administration Portal BFF (Laravel). Both are proven by BFF client credentials: `client_id` and `client_secret` in `Authorization: Basic` (§5.3 of the Platform Conventions). Missing or wrong credentials are rejected with `ERR-ACCESS-001`.
 - `/auth/mobile/login` serves Mobile Approval. Its `client_id` is self-declared and unauthenticated, so its use is limited by BR-013.
 - The identity determined here sets the realm, the `aud` claim, and the session policy (FR-LOGIN-006, FR-SESSION-002).
 
@@ -721,7 +721,7 @@ Opaque, cryptographically random (minimum 32 bytes). Store only SHA-256 hash ser
 
 **FR-TOKEN-004: Refresh Token Rotation**
 On exchange: validate token, validate session, mark old token `USED`, generate new token, issue new Access Token.
-**Client identity:** for the web portals, taken from the BFF's SPIFFE ID, the same as at login (FR-LOGIN-001a), not from the request body. Mobile Approval sends `client_id`, subject to BR-013.
+**Client identity:** for the web portals, taken from the BFF's client credentials, the same as at login (FR-LOGIN-001a), not from the request body. Mobile Approval sends `client_id`, subject to BR-013.
 **Reuse detection:** If a `USED` token is submitted, revoke entire token family and associated session. Emit `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Token Revocation**
@@ -896,13 +896,13 @@ Follows §3 of the Platform Conventions. Authentication-specific usage:
 
 | Layer | Usage |
 |---|---|
-| Redis 7 (Cluster) | Hot session cache, token revocation list, and rate limit counters (§10.3) |
+| Redis 7 | Hot session cache, token revocation list, and rate limit counters (§10.3) |
 | HashiCorp Vault | Access Token signing keys (FR-TOKEN-002; HSM and Transit in Phase 2) |
 | gRPC contract | Package `probopass.auth.v1` in `probopass` |
 
 ## 10.3 Statelessness Design
 
-All pods are stateless. State is externalized:
+All containers are stateless. State is externalized:
 - **Session state** → PostgreSQL + Redis (Redis caches hot sessions)
 - **Token revocation list** → Redis (TTL matches token lifetime)
 - **Refresh token state** → PostgreSQL (durable)
@@ -943,19 +943,19 @@ The list below is **not a scope commitment** for this release; it only illustrat
 
 Caller authorization follows §5 of the Platform Conventions; gRPC error handling, stream management, and observability follow §8 of the Platform Conventions.
 
-- **REST port** — the allowlist below. The per-endpoint policies in §11.1 (e.g. `/auth/login` only from the Corporate Portal BFF, `/auth/admin/login` only from the Bank Administration Portal BFF) apply on top of it.
-- **gRPC port** — each RPC allows only the consumers listed for it in §10.5.3. Its policy ships with that RPC.
+- **REST port** — only Kong and the two BFFs (table below). The per-endpoint policies in §11.1 (e.g. `/auth/login` only from the Corporate Portal BFF, `/auth/admin/login` only from the Bank Administration Portal BFF) are enforced through BFF client credentials.
+- **gRPC port** — each RPC is only for the consumers listed for it in §10.5.3 (a design rule, §5.2 of the Platform Conventions).
+- **`X-Authenticated-User` is not used.** This module's REST port also accepts BFFs directly, so its authenticated endpoints verify the Access Token in the `Authorization` header themselves (§6 rule 3 of the Platform Conventions).
 
-**REST port allowlist** (`server.rest_callers`):
+**REST port callers:**
 
-```yaml
-server:
-  rest_callers:
-    - spiffe://cluster.local/ns/corporate-portal/sa/bff   # Corporate Portal BFF (Next.js)
-    - spiffe://cluster.local/ns/bank-admin/sa/bff         # Bank Administration Portal BFF (Laravel)
-    - spiffe://cluster.local/ns/gateway-internal/sa/kong  # internal API Gateway
-    # public API Gateway (Kong): add its SPIFFE ID at deployment
-```
+| Caller | Client credential |
+|---|---|
+| Corporate Portal BFF (Next.js) | `corporate-portal-bff` |
+| Bank Administration Portal BFF (Laravel) | `bank-admin-bff` |
+| Kong (public and internal API Gateway) | – |
+
+BFF client credentials (§5.3 of the Platform Conventions) are kept in Vault and can be rotated.
 
 ---
 
@@ -975,9 +975,9 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 
 | Endpoint | Caller | Client identity established via |
 |---|---|---|
-| `POST /api/v1/auth/login` | Corporate Portal BFF (Next.js server, in-mesh) | Istio mTLS peer identity (SPIFFE ID), enforced by `AuthorizationPolicy`. Does not accept a `client_id` field. |
-| `POST /api/v1/auth/admin/login` | Bank Administration Portal BFF (Laravel, in-mesh); the portal is reachable only from the VPN | Istio mTLS peer identity (SPIFFE ID), enforced by `AuthorizationPolicy`. Does not accept a `client_id` field. Does not accept `company_code` — resolution is always in the internal bank realm. |
-| `POST /api/v1/auth/mobile/login` | Mobile Approval app (native, outside the mesh) | Self-declared `client_id` field — **unauthenticated**. See BR-013 for the resulting constraint on its use. |
+| `POST /api/v1/auth/login` | Corporate Portal BFF (Next.js server, on the same internal network as the Authentication Service) | BFF client credentials (`Authorization: Basic`). Does not accept a `client_id` body field. |
+| `POST /api/v1/auth/admin/login` | Bank Administration Portal BFF (Laravel, on the same internal network as the Authentication Service); the portal is reachable only from the VPN | BFF client credentials (`Authorization: Basic`). Does not accept a `client_id` body field. Does not accept `company_code` — resolution is always in the internal bank realm. |
+| `POST /api/v1/auth/mobile/login` | Mobile Approval app (native, from outside through the API Gateway) | Self-declared `client_id` field — **unauthenticated**. See BR-013 for the resulting constraint on its use. |
 
 **Client IP:** every caller of the REST port must send the end user's IP in `X-Client-IP`, following the rules in §16.9. It is the IP used for rate limiting, audit, and risk signals.
 
@@ -1040,7 +1040,7 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 **Response 200 (code: ERR-LOGIN-003):** Account locked. Returned only after the password has been verified as correct; includes `lockout_type` and `locked_until` (empty string for `PERMANENT`) inside `data`. A wrong password on a locked account is still `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Rate limited (includes `retry_after`, in seconds).
 
-**Caller verification (mesh):** This endpoint only accepts requests from the Corporate Portal BFF (the Next.js server) — enforced by an Istio `AuthorizationPolicy` keyed on SPIFFE ID (`spiffe://cluster.local/ns/corporate-portal/sa/bff`), not on anything in the body. Requests from any other peer are rejected by the mesh before reaching the Authentication Service. This verified peer identity is what the server uses for concurrent session policy and the JWT `aud` claim — see FR-LOGIN-001a.
+**Caller verification:** This endpoint only accepts requests from the Corporate Portal BFF (the Next.js server), proven by the `corporate-portal-bff` client credentials (`Authorization: Basic`), not by anything in the body. This verified client identity is what the server uses for concurrent session policy and the JWT `aud` claim — see FR-LOGIN-001a.
 
 ### POST /api/v1/auth/admin/login
 
@@ -1068,7 +1068,7 @@ There is no `company_code` field. A Bank Administrator is not owned by any corpo
 
 **Note on MFA:** For a Bank Administrator identity, MFA is always mandatory (BR-003) — both because the identity itself is flagged as a Bank Administrator in the Identity Context, and because the request arrived via this endpoint. Both conditions are deliberately redundant (defense-in-depth, BR-013), not relied on individually.
 
-**Caller verification (mesh):** This endpoint only accepts requests from the Bank Administration Portal BFF (Laravel) — enforced by an Istio `AuthorizationPolicy` keyed on SPIFFE ID (`spiffe://cluster.local/ns/bank-admin/sa/bff`). The `aud` claim and Bank Administrator session policy are derived from that identity. No API Gateway, public or internal, routes `/api/v1/auth/admin/login`. Authenticated API calls from the BFF go through the internal API Gateway, which remains the JWT verifier (§16.3).
+**Caller verification:** This endpoint only accepts requests from the Bank Administration Portal BFF (Laravel), proven by the `bank-admin-bff` client credentials (`Authorization: Basic`). The `aud` claim and Bank Administrator session policy are derived from that identity. No API Gateway, public or internal, routes `/api/v1/auth/admin/login`. Authenticated API calls from the BFF go through the internal API Gateway, which remains the JWT verifier (§16.3).
 
 **Network boundary:** The portal itself remains reachable only from the internal network (VPN). This restriction and mandatory MFA above apply in addition to caller verification.
 
@@ -1156,7 +1156,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
 
 ### POST /api/v1/auth/token/refresh
 
-**Request (from the Corporate Portal BFF or the Bank Administration Portal BFF):** `{ "refresh_token": "..." }` — client identity is taken from the same mTLS peer identity used at login (each BFF's SPIFFE ID), not a body field (FR-TOKEN-004).
+**Request (from the Corporate Portal BFF or the Bank Administration Portal BFF):** `{ "refresh_token": "..." }` — client identity is taken from the same BFF client credentials used at login (`Authorization: Basic`), not a body field (FR-TOKEN-004).
 **Request (from Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Standard success response with `data` holding the new access token + new refresh token.
 **Response 200 (code: ERR-TOKEN-003, reuse detected):** All sessions revoked; error message indicates security anomaly; `code_client: "05"` (client must clear session and redirect to login).
@@ -1994,8 +1994,8 @@ sequenceDiagram
     participant KB as Kafka (Outbox)
 
     U->>BFF: Login {company_code, username, password, device_fp}
-    BFF->>AS: POST /auth/login (mTLS, X-Client-IP)
-    AS->>AS: Normalize company_code (realm already determined by the endpoint called + mTLS peer identity, no longer client_id — see FR-LOGIN-001a)
+    BFF->>AS: POST /auth/login (BFF client credentials, X-Client-IP)
+    AS->>AS: Normalize company_code (realm already determined by the endpoint called + BFF client credentials, not a client_id in the body — see FR-LOGIN-001a)
     AS->>RD: Check rate limit for IP + company_code + username
     RD-->>AS: OK
     AS->>ID: resolveIdentity(company_code, username) via ACL
@@ -2033,7 +2033,7 @@ sequenceDiagram
     end
 ```
 
-**Note:** The diagram shows the web portals. The browser calls its portal BFF, which calls the Authentication Service directly over the mesh without passing through the API Gateway (FR-LOGIN-001a). The Corporate Portal uses `/auth/login`; the Bank Administration Portal uses `/auth/admin/login` without `company_code`, and MFA is always required there (§15.2). Mobile Approval calls `/auth/mobile/login` through the API Gateway and receives the tokens itself.
+**Note:** The diagram shows the web portals. The browser calls its portal BFF, which calls the Authentication Service directly on the internal network without passing through the API Gateway (FR-LOGIN-001a). The Corporate Portal uses `/auth/login`; the Bank Administration Portal uses `/auth/admin/login` without `company_code`, and MFA is always required there (§15.2). Mobile Approval calls `/auth/mobile/login` through the API Gateway and receives the tokens itself.
 
 ## 15.2 Login with MFA (TOTP)
 
@@ -2048,7 +2048,7 @@ sequenceDiagram
     participant KB as Kafka
 
     U->>BFF: Login {company_code, username, password}
-    BFF->>AS: POST /auth/login (mTLS, X-Client-IP)
+    BFF->>AS: POST /auth/login (BFF client credentials, X-Client-IP)
     AS->>AS: Resolve (company_code, username) -> identity_id via ACL
     AS->>CR: Verify password
     CR-->>AS: Valid
@@ -2059,7 +2059,7 @@ sequenceDiagram
     BFF-->>U: Prompt for TOTP code
 
     U->>BFF: MFA {mfa_session_token, TOTP, code}
-    BFF->>AS: POST /auth/mfa/verify (mTLS, X-Client-IP)
+    BFF->>AS: POST /auth/mfa/verify (BFF client credentials, X-Client-IP)
     AS->>RD: Retrieve MFA session state
     RD-->>AS: Valid (identity_id, factor_id)
     AS->>MFA: Get TOTP factor secret
@@ -2125,7 +2125,7 @@ sequenceDiagram
 
     U->>BFF: Request with session cookie
     BFF->>BFF: Access Token due for refresh: acquire per-session lock, re-read session
-    BFF->>AS: POST /auth/token/refresh {refresh_token} (mTLS, X-Client-IP)
+    BFF->>AS: POST /auth/token/refresh {refresh_token} (BFF client credentials, X-Client-IP)
     AS->>AS: Hash submitted token (SHA-256)
     AS->>SD: Find RefreshToken by hash
     SD-->>AS: RefreshToken record
@@ -2320,14 +2320,14 @@ sequenceDiagram
 
 | Grant Type | Used By | Note |
 |---|---|---|
-| Resource Owner Password Credentials (ROPC), client authenticated via mesh mTLS | Corporate Portal BFF (`/auth/login`) | Client receives raw password from its own end user, but the calling BFF's identity is verified by Istio `AuthorizationPolicy` (FR-LOGIN-001a) rather than a self-declared `client_id` — see BR-013. Phase 1. |
-| Resource Owner Password Credentials (ROPC), client authenticated via mesh mTLS | Bank Administration Portal BFF (`/auth/admin/login`) | Same as the Corporate Portal row: the Laravel BFF is verified by Istio `AuthorizationPolicy`. MFA is always mandatory for Bank Administrators (BR-003), and the portal is reachable only from the VPN. Phase 1. |
+| Resource Owner Password Credentials (ROPC), confidential client | Corporate Portal BFF (`/auth/login`) | Client receives raw password from its own end user, but the calling BFF's identity is verified through its client credentials (FR-LOGIN-001a) rather than a self-declared `client_id` — see BR-013. Phase 1. |
+| Resource Owner Password Credentials (ROPC), confidential client | Bank Administration Portal BFF (`/auth/admin/login`) | Same as the Corporate Portal row: the Laravel BFF is verified through its client credentials. MFA is always mandatory for Bank Administrators (BR-003), and the portal is reachable only from the VPN. Phase 1. |
 | Resource Owner Password Credentials (ROPC), unauthenticated client | Mobile Approval (`/auth/mobile/login`) | Client receives raw password; calling app identified only by a self-declared `client_id` (no client authentication yet). Phase 1, transitional — candidate for PKCE or app attestation. |
-| Authorization Code + PKCE | Mobile (candidate, Phase 2) | Removes the unauthenticated `client_id` gap on Mobile Approval; not needed for the Corporate Portal or the Bank Administration Portal since their BFFs are mesh-authenticated. |
+| Authorization Code + PKCE | Mobile (candidate, Phase 2) | Removes the unauthenticated `client_id` gap on Mobile Approval; not needed for the Corporate Portal or the Bank Administration Portal since their BFFs authenticate as confidential clients. |
 | Client Credentials | Machine-to-machine API access | System-level clients; no user context |
 | Refresh Token | All clients | Token lifetime extension |
 
-**Trade-off:** the BFF-mediated ROPC rows are acceptable long-term — client authentication there is real (mTLS), not merely assumed. The unauthenticated-client ROPC row (Mobile Approval) remains a transitional trade-off, acceptable only because MFA-mandatory and session-policy decisions no longer depend on its self-declared `client_id` (BR-013); it should still be hardened (PKCE or app attestation) rather than left as-is indefinitely.
+**Trade-off:** the BFF-mediated ROPC rows are acceptable long-term — client authentication there is real (confidential client credentials), not merely assumed. The unauthenticated-client ROPC row (Mobile Approval) remains a transitional trade-off, acceptable only because MFA-mandatory and session-policy decisions no longer depend on its self-declared `client_id` (BR-013); it should still be hardened (PKCE or app attestation) rather than left as-is indefinitely.
 
 ## 16.2 OpenID Connect (OIDC)
 
@@ -2351,7 +2351,7 @@ Authentication Module acts as an OpenID Provider (OP). Endpoints:
 **Phase 1 exception — HS256:**
 To simplify early operations (no keypair, JWKS, or Vault Transit management), Phase 1 uses HS256. This exception is valid only because **the API Gateway is the only JWT verifier**, so the secret is shared with exactly one party outside the Auth Module, not with every downstream service. Conditions that must hold throughout Phase 1:
 - Cryptographically random secret of ≥ 32 bytes; must never be committed to a repository or baked into an image.
-- No service other than the API Gateway verifies JWTs locally. A new service that needs to do so triggers an accelerated migration to RS256.
+- No service other than the API Gateway verifies JWTs locally, except the Auth Module itself as the issuer (for endpoints that BFFs also call directly; §10.5.4). A new service that needs to do so triggers an accelerated migration to RS256.
 - `kid` header mandatory on every token. Verifiers pin the algorithm per `kid` and do not trust the `alg` from the token header (prevents *algorithm confusion* while HS256 and RS256 are active at the same time).
 
 **Migration to RS256 (F-011):** API Gateway configured to accept both the old HS256 `kid` and the new RS256 `kid` → Auth Module switches to RS256 → after ≥ the Access Token lifetime (15 minutes) and Restricted Token lifetime, the HS256 `kid` is removed from the Gateway and the secret destroyed.
@@ -2429,8 +2429,8 @@ Redis-backed sliding window counters. Returns `429 Too Many Requests` with `Retr
 2. **BFF:** takes the user's IP only from its ingress (in Laravel, `TrustProxies` limited to the ingress, never `*`) and sends it to the Authentication Service and the internal/public API Gateway as `X-Client-IP`, containing exactly one IPv4 or IPv6 address. It also forwards the browser's `User-Agent` and `Accept-Language`. Values from the request body or from browser JavaScript are never used.
 3. **Authentication Service:** reads `X-Client-IP` only after the caller has passed the REST port allowlist (§10.5.4). It never takes the first entry of `X-Forwarded-For`, because the user can forge it.
 4. **Missing or invalid header:** the request is rejected with `ERR-SYSTEM-001` and alerted on. There is no fallback to the connection IP, because that would put all portal users under a single limit.
-5. **API Gateway limit:** for requests from a BFF, identified by its SPIFFE ID, the gateway keys its limit on `X-Client-IP`; for all others, on the connection IP. Web portal logins do not pass through the API Gateway, so the same 100 requests/minute limit is applied at the portal ingress.
-6. **Audit:** the user's IP and the caller's SPIFFE ID are logged together.
+5. **API Gateway limit:** for requests from a BFF, identified by its Kong consumer credentials, the gateway keys its limit on `X-Client-IP`; for all others, on the connection IP. Web portal logins do not pass through the API Gateway, so the same 100 requests/minute limit is applied at the portal ingress.
+6. **Audit:** the user's IP and the caller's identity (the BFF `client_id`) are logged together.
 
 ## 16.10 Device Fingerprinting
 
@@ -2463,9 +2463,10 @@ Redis-backed sliding window counters. Returns `429 Too Many Requests` with `Retr
 
 Phase 1: static rules. Phase 2: ML-based risk scoring from Fraud Context.
 
-## 16.12 Zero Trust
+## 16.12 Trust Boundary
 
-- All inter-service communication uses mTLS (Istio service mesh)
+- From outside, the only entry points are Kong and the two frontends; backend services do not publish ports to the host (§5.1 of the Platform Conventions)
+- Containers on the internal Docker network trust each other, with no encryption or identity verification between services; this risk is accepted because there is no real customer data
 - Access Tokens validated on every request — no persistent "logged-in" state at resource servers
 - Token introspection available for services needing real-time revocation awareness
 - Network policies restrict which services can call Authentication Module
@@ -2487,7 +2488,7 @@ The `X-Authenticated-User` header contract (fields, trust rules, and propagation
 | CSRF protection | SameSite + custom header | Lightweight, effective for modern browsers | Legacy browser gap |
 | Rate limiting | Redis sliding window | Accurate, low-latency enforcement | Redis availability dependency |
 | Secret management | Vault (HSM-backed for signing keys) | Cloud-agnostic, auditable, rotatable | Operational complexity |
-| User context for domain services | `X-Authenticated-User` header (JSON) from the API Gateway | No call to Authentication per request; services hold no JWT secret | Header is unsigned, so it relies on the SPIFFE ID allowlist and on dropping client-supplied headers |
+| User context for domain services | `X-Authenticated-User` header (JSON) from the API Gateway | No call to Authentication per request; services hold no JWT secret | Header is unsigned, so it relies on Kong being the only entry point (§5.1 of the Platform Conventions) and on dropping client-supplied headers |
 
 ---
 
@@ -2501,26 +2502,24 @@ The `X-Authenticated-User` header contract (fields, trust rules, and propagation
 | Login endpoint P99 latency | < 2000ms (includes Argon2id computation) |
 | Token refresh P95 latency | < 100ms (Redis cache hit path) |
 | Token introspection P95 latency | < 50ms |
-| Throughput | 1,000 login requests/second sustained per pod |
+| Throughput | 1,000 login requests/second sustained per instance |
 | Argon2id configuration | t=3, m=65536, p=4 (~300ms per hash on target hardware) |
 
-The 300ms hash time is intentional: makes brute-force computationally expensive while remaining acceptable UX latency. Pods scale horizontally to absorb concurrent load.
+The 300ms hash time is intentional: makes brute-force computationally expensive while remaining acceptable UX latency.
 
 ## 17.2 Scalability
 
-- Stateless pods: Horizontal Pod Autoscaler scales on CPU + Kafka consumer lag
-- PostgreSQL read replicas serve read-heavy operations
-- Redis cluster distributes counters and revocation list
+- Stateless containers, so more than one instance can run without code changes
 - Kafka partitioned by `identity_id` for ordered per-identity processing
 
 ## 17.3 Availability
 
 | Component | SLA | Strategy |
 |---|---|---|
-| Authentication Service | 99.99% | Multi-AZ, N+2 pod replicas minimum |
-| PostgreSQL | 99.99% | Patroni HA (primary + 2 replicas), failover < 30s |
-| Redis | 99.99% | Redis Cluster (3+3), automatic failover |
-| Kafka | 99.95% | 3-broker cluster, replication factor 3, min.insync.replicas=2 |
+| Authentication Service | 99.99% | One container, `restart: unless-stopped`, and a healthcheck |
+| PostgreSQL | 99.99% | One container with a persistent volume |
+| Redis | 99.99% | One container; when unavailable, falls back to the degraded mode below |
+| Kafka | 99.95% | One broker (KRaft mode) with a persistent volume |
 
 **Degraded mode:** Redis unavailable → fall back to PostgreSQL (higher latency, functional). Identity Context unavailable → return 503 (do not silently bypass security).
 
@@ -2579,10 +2578,8 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 
 | Scenario | RTO | RPO | Strategy |
 |---|---|---|---|
-| Single pod failure | < 30 seconds | 0 (stateless) | Kubernetes restarts pod |
-| AZ failure | < 2 minutes | 0 | Multi-AZ; traffic shifts automatically |
-| PostgreSQL primary failure | < 30 seconds | < 5 seconds | Patroni automatic failover |
-| Region failure | < 15 minutes | < 1 minute | Cross-region standby, DNS failover |
+| Single container failure | < 30 seconds | 0 (stateless) | Docker restarts the container (`restart: unless-stopped`) |
+| PostgreSQL container failure | < 1 minute | 0 | Docker restarts the container; data stays on the persistent volume |
 | Complete data loss | < 4 hours | < 1 hour | PITR from encrypted backups |
 
 ## 17.8 Backup Strategy
@@ -2592,7 +2589,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 | PostgreSQL | Continuous WAL + daily base backup | WAL: 90 days; snapshots: 30 days | AES-256, keys in Vault |
 | Redis | RDB every 15 min + AOF | 7 days | Encrypted at rest |
 | Vault | Daily snapshot | 90 days | Vault native encryption |
-| Kafka audit topic | Replicated (3 brokers) | 365 days | TLS in transit + encrypted at rest |
+| Kafka audit topic | Continuous (persistent volume) | 365 days | TLS in transit + encrypted at rest |
 
 ---
 
@@ -2602,7 +2599,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 
 **Risk:** Attacker floods login endpoint with unique identifiers, exhausting CPU via hash computation.
 **Likelihood:** High | **Impact:** High
-**Mitigation:** Rate limiting at API Gateway before hash computation; CAPTCHA after N failures per IP; aggressive HPA on CPU pressure; lightweight pre-check before invoking Argon2id.
+**Mitigation:** Rate limiting at API Gateway before hash computation; CAPTCHA after N failures per IP; lightweight pre-check before invoking Argon2id.
 
 ## R-002: Refresh Token Rotation False Positive
 
@@ -2638,7 +2635,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 
 **Risk:** Audit logs modified or deleted to cover a security breach.
 **Likelihood:** Medium | **Impact:** High
-**Mitigation:** Audit events emitted to append-only Kafka topic simultaneously with DB writes; Kafka data replicated, retained 365 days, write-only for Auth Service; hash chaining on audit records (tampering is detectable).
+**Mitigation:** Audit events emitted to append-only Kafka topic simultaneously with DB writes; Kafka data retained 365 days, write-only for Auth Service; hash chaining on audit records (tampering is detectable).
 
 ## R-008: HS256 Secret Leak in Phase 1
 
@@ -2653,7 +2650,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 ## Phase 2
 
 **F-001: Authorization Code + PKCE Flow (or app attestation) for Mobile Approval**
-The Corporate Portal and the Bank Administration Portal do not need this migration (§11.1/§16.1) — their BFFs authenticate to the Authentication Service via mesh mTLS (Istio `AuthorizationPolicy`), which already removes the unauthenticated-`client_id` gap ROPC had. `POST /api/v1/auth/mobile/login` (Mobile Approval) is the one client where the calling app is not cryptographically verified **and** that is reachable from the internet; harden it via Authorization Code + PKCE or platform app attestation (Play Integrity / App Attest), eliminating reliance on a self-declared `client_id` there too. At the same time, replace the local app lock (FR-SESSION-006) with a device-bound key: a private key in the Secure Enclave/StrongBox usable only after the PIN/biometrics that signs every refresh, so the server can prove the app lock was actually opened.
+The Corporate Portal and the Bank Administration Portal do not need this migration (§11.1/§16.1) — their BFFs authenticate to the Authentication Service as confidential clients, which already removes the unauthenticated-`client_id` gap ROPC had. `POST /api/v1/auth/mobile/login` (Mobile Approval) is the one client where the calling app is not cryptographically verified **and** that is reachable from the internet; harden it via Authorization Code + PKCE or platform app attestation (Play Integrity / App Attest), eliminating reliance on a self-declared `client_id` there too. At the same time, replace the local app lock (FR-SESSION-006) with a device-bound key: a private key in the Secure Enclave/StrongBox usable only after the PIN/biometrics that signs every refresh, so the server can prove the app lock was actually opened.
 
 **F-002: Passkey / Passwordless Login**
 Full passkey support (FIDO2 discoverable credentials synchronized via platform keychain). Users log in with biometrics and no password.
@@ -2689,7 +2686,7 @@ Replace the Phase 1 HS256 secret with RS256 whose private key lives in the Vault
 Delivered in Phase 1 by Laravel acting as the BFF (§11.1, §16.7). The number is kept so existing references stay valid.
 
 **F-013: Stream Consumer Service**
-A standalone backend service, at the same level as the Authentication Module, that consumes `WatchSessionRevocations` and `WatchMfaChallenge` (§10.5.3) so that BFFs do not hold gRPC streams. It runs in the mesh with its own SPIFFE ID, which is allowlisted on the streaming `service`.
+A standalone backend service, at the same level as the Authentication Module, that consumes `WatchSessionRevocations` and `WatchMfaChallenge` (§10.5.3) so that BFFs do not hold gRPC streams. It is a separate gRPC caller listed among the callers of the streaming `service` (§5 of the Platform Conventions).
 - **Session revocation:** the service forwards revocation events to the BFFs, and each BFF deletes its own session; the service does not write to a BFF's session store. This only speeds up logout. A missed event must not keep a revoked session usable: token revocation and refresh rejection (§16.7) remain the enforcement.
 - **Push MFA:** depends on F-007. The service relays only the challenge status (e.g. `APPROVED`), never a token. The BFF then completes the login with the Authentication Service and creates the session.
 - **To be designed:** service name, delivery channel to the BFFs and the browser, and how a browser that is not yet logged in is authorized to follow its own challenge.

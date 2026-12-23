@@ -376,7 +376,7 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
 ### Identity → Authentication
 **Relasi:** Customer/Supplier dengan Identity sebagai Upstream (Supplier), disajikan sebagai Open Host Service dengan Published Language. Authentication mengonsumsinya melalui Anti-Corruption Layer miliknya sendiri (`IdentityRef`, `LoginIdentifier`), sehingga perubahan skema Identity tidak merambat ke Authentication.
 
-**Kontrak resolusi (sinkron, gRPC internal mesh):**
+**Kontrak resolusi (sinkron, gRPC internal):**
 - `ResolveIdentity(company_code, username) -> IdentityRef | NOT_FOUND` untuk realm korporasi; `ResolveIdentity(realm = BANK, username)` untuk realm bank.
 - `ResolveClient(client_id) -> IdentityRef | NOT_FOUND` untuk alur Client Credentials.
 - `IdentityRef` berisi `identity_id`, `principal_type`, `corporate_id` (kosong untuk realm bank), dan `effective_status`. `corporate_id` inilah sumber klaim `corporate_id` di access token.
@@ -400,7 +400,7 @@ Kebijakan administrasi yang dibaca dari Corporate: jumlah signer yang dibutuhkan
 ### Identity ↔ Authorization / Role Management
 **Relasi:** Dua arah.
 - **Event (Identity Upstream):** Authorization berlangganan `IdentityCreated`, `IdentityDeactivated`, dan `IdentityAnonymized` untuk membuat atau membersihkan penugasan peran.
-- **Pemeriksaan izin (Authorization Upstream, Customer/Supplier):** Identity memanggil `CheckPermission(identity_id, action, corporate_id)` (gRPC internal mesh) melalui Anti-Corruption Layer pada setiap `SubmitChangeRequest`, `SignChangeRequest`, dan `RejectChangeRequest`, dengan aksi seperti `identity.request.submit` dan `identity.request.sign`. Hasil tidak di-cache, agar pencabutan hak maker/signer langsung berlaku.
+- **Pemeriksaan izin (Authorization Upstream, Customer/Supplier):** Identity memanggil `CheckPermission(identity_id, action, corporate_id)` (gRPC internal) melalui Anti-Corruption Layer pada setiap `SubmitChangeRequest`, `SignChangeRequest`, dan `RejectChangeRequest`, dengan aksi seperti `identity.request.submit` dan `identity.request.sign`. Hasil tidak di-cache, agar pencabutan hak maker/signer langsung berlaku.
 - **Bila Authorization tidak tersedia:** aksi maker-signer ditolak (fail secure) dengan galat yang dapat dicoba ulang. Resolusi identitas untuk login tidak terpengaruh karena tidak bergantung pada Authorization.
 - `scope` di access token tetap dapat dipakai API Gateway untuk penyaringan kasar (mis. hanya token portal korporasi yang boleh mencapai endpoint admin Identity), tetapi bukan dasar keputusan maker-signer.
 
@@ -714,7 +714,7 @@ BANK_ADMINISTRATOR dibuat, diubah, disuspensi, dan dinonaktifkan lewat maker-sig
 - Permintaan bank-assisted terlihat oleh admin korporasi bersangkutan (read-only) dan memicu notifikasi ke seluruh admin aktif korporasi itu.
 
 **FR-BANK-004: Break-Glass Bootstrap**
-- Perintah administratif `identity-service bootstrap-bank-admins`, dijalankan dari pod Identity di jaringan internal; tidak ada endpoint REST maupun gRPC untuk ini.
+- Perintah administratif `identity-service bootstrap-bank-admins`, dijalankan di dalam container Identity (`docker compose exec`); tidak ada endpoint REST maupun gRPC untuk ini.
 - Hanya dapat berjalan bila realm bank memiliki kurang dari dua BANK_ADMINISTRATOR ACTIVE.
 - Membuat tepat dua BANK_ADMINISTRATOR sekaligus; wajib mencantumkan nomor persetujuan tertulis dua pejabat (mis. CISO dan Head of Operations).
 - Memancarkan `BreakGlassBootstrapExecuted` dan alert ke tim keamanan.
@@ -905,21 +905,21 @@ Mengikuti §2 Konvensi Platform: Hexagonal Architecture (Ports and Adapters) + C
 
 ## 10.2 Tumpukan Teknologi
 
-Mengikuti §3 Konvensi Platform: Go, `go-chi/chi` v5 untuk REST (ditulis manual, tanpa code generator), `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Tambahan khusus Identity:
+Mengikuti §3 Konvensi Platform: Go, `go-chi/chi` v5 untuk REST (ditulis manual, tanpa code generator), `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Kong, Docker Compose, OpenTelemetry. Tambahan khusus Identity:
 
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
 | Enkripsi kolom | Vault Transit Engine (envelope encryption) | Data pribadi (NIK, email, ponsel, payload permintaan) dienkripsi di aplikasi; kunci tidak pernah berada di basis data |
 | Blind index | HMAC-SHA256 dengan kunci dari Vault | Pencarian keunikan email, ponsel, dan tombstone username tanpa menyimpan nilai polos yang dapat dicari |
-| Scheduler | Job internal dengan leader election (advisory lock PostgreSQL) | Kedaluwarsa permintaan, dormansi, retensi; hanya satu replika yang menjalankan |
+| Scheduler | Job internal dengan leader election (advisory lock PostgreSQL) | Kedaluwarsa permintaan, dormansi, retensi; hanya satu instance yang menjalankan |
 
 ## 10.3 Desain Statelessness
 
-Seluruh pod stateless:
+Seluruh container stateless:
 - **Identitas, permintaan, kontak, proyeksi korporasi** → PostgreSQL
 - **Penghitung rate limit verifikasi kontak** → Redis
 - **Kunci enkripsi dan HMAC** → Vault (kunci HMAC di-cache di memori; enkripsi lewat Transit)
-- Resolusi identitas dilayani langsung dari PostgreSQL (replika baca boleh dipakai, dengan lag replikasi terpantau); cache resolusi berada di sisi Authentication (R-003 PRD Autentikasi)
+- Resolusi identitas dilayani langsung dari PostgreSQL; cache resolusi berada di sisi Authentication (R-003 PRD Autentikasi)
 
 ## 10.4 Pola Outbox dan Inbox
 
@@ -937,7 +937,7 @@ Aturan transport, kontrak, dan port mengikuti §4 Konvensi Platform:
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `CheckPermission`, `HasProduct`, `SendSecureMessage` | gRPC keluar | Identity sebagai klien |
 
-- Port REST hanya menerima SPIFFE ID API Gateway publik dan internal; port gRPC hanya menerima SPIFFE ID Authentication, Notification, dan Fraud/Risk. Allowlist per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `SuspendIdentity` hanya Fraud/Risk. Otorisasi pemanggil mengikuti §5 Konvensi Platform: port REST dua lapis (mesh dan aplikasi), port gRPC cukup `AuthorizationPolicy` Istio per RPC.
+- Port REST hanya untuk Kong; port gRPC hanya untuk Authentication, Notification, dan Fraud/Risk. Pemanggil per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `GetContactPoints` hanya Notification dan Authentication; `SuspendIdentity` hanya Fraud/Risk. Ini aturan desain (§5.2 Konvensi Platform); di Docker Compose tidak ada penegakan di jaringan, sehingga container mana pun di network internal secara teknis dapat memanggil RPC mana pun.
 - Identitas pemanggil REST berasal dari header `X-Authenticated-User` yang diteruskan API Gateway (§6 Konvensi Platform); Identity menolak request tanpa header yang sah.
 - Penanganan galat, paritas kode, dan observabilitas mengikuti §8 Konvensi Platform.
 
@@ -1611,7 +1611,7 @@ sequenceDiagram
     alt cache hit (TTL 5 menit)
         RD-->>AS: IdentityRef
     else cache miss
-        AS->>ID: ResolveIdentity(CORPORATE, company_code, username) [gRPC, mTLS]
+        AS->>ID: ResolveIdentity(CORPORATE, company_code, username) [gRPC]
         ID->>DB: Proyeksi korporasi by company_code + identitas by username
         alt tidak ada / korporasi CLOSED / ANONYMIZED
             ID-->>AS: NOT_FOUND
@@ -1709,7 +1709,7 @@ sequenceDiagram
     participant KB as Kafka
     participant AS as Auth Service
 
-    FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC, mTLS]
+    FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC]
     ID->>ID: Status SUSPENDED (FRAUD); version +1
     ID->>KB: IdentitySuspended
     ID-->>FR: SUSPENDED
@@ -1759,7 +1759,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant OP as Operator (dual custody)
-    participant ID as Identity Service (pod)
+    participant ID as Identity Service (container)
     participant KB as Kafka
     participant AS as Auth Service
     participant SEC as Tim Keamanan
@@ -1789,7 +1789,7 @@ sequenceDiagram
 | Enumerasi kontak lintas korporasi | Admin korporasi A mengecek apakah suatu email terdaftar di korporasi lain | Galat keunikan generik dan pembatasan laju (§16.5) |
 | Kebocoran data pribadi | Dump basis data atau log | Enkripsi kolom, blind index HMAC, larangan data pribadi di log (§16.4) |
 | Penyalahgunaan break-glass | Operator membuat Bank Administrator di luar prosedur | Hanya bila admin bank < 2, persetujuan dua pejabat, alert keamanan (§16.8) |
-| Pemanggil internal palsu | Service lain memanggil `SuspendIdentity` atau `ResolveIdentity` | mTLS mesh dan allowlist SPIFFE per RPC (§16.3) |
+| Pemanggil internal palsu | Service lain memanggil `SuspendIdentity` atau `ResolveIdentity` | Risiko diterima: network internal Docker dipercaya dan tidak ada data nasabah asli (§5.1 Konvensi Platform). `SuspendIdentity` tetap dicatat di audit beserta `case_ref` |
 
 ## 16.2 Dual Control dan Segregation of Duties
 
@@ -1800,8 +1800,8 @@ sequenceDiagram
 
 ## 16.3 Autentikasi Pemanggil dan Otorisasi
 
-- **REST:** hanya dari API Gateway publik/internal (SPIFFE allowlist). Identitas pemanggil dari header `X-Authenticated-User` (§6 Konvensi Platform): `identity_id`, `corporate_id`, `aud`, `aal`. Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
-- **gRPC:** allowlist SPIFFE per RPC (§10.5). `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication.
+- **REST:** hanya dari API Gateway publik/internal (§5 Konvensi Platform). Identitas pemanggil dari header `X-Authenticated-User` (§6 Konvensi Platform): `identity_id`, `corporate_id`, `aud`, `aal`. Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
+- **gRPC:** pemanggil per RPC (§10.5), sebagai aturan desain tanpa penegakan di jaringan. `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication.
 - **Otorisasi aksi:** `CheckPermission` ke Authorization untuk ajukan, tanda tangan, tolak, dan tampilkan nomor identitas. Fail secure bila Authorization tidak tersedia.
 - **Status pemanggil:** pemanggil yang identitasnya tidak lagi ACTIVE ditolak walau tokennya masih berlaku, karena Identity memeriksa status pemanggil di basis datanya sendiri pada setiap aksi tulis.
 
@@ -1834,13 +1834,13 @@ sequenceDiagram
 
 ## 16.7 Kode Verifikasi dan Kanal Aman
 
-- Kode verifikasi dibangkitkan dengan CSPRNG, disimpan sebagai hash, dan dikirim langsung ke Notification lewat gRPC `SendSecureMessage` (mTLS), tidak lewat Kafka (BR-IDN-011).
+- Kode verifikasi dibangkitkan dengan CSPRNG, disimpan sebagai hash, dan dikirim langsung ke Notification lewat gRPC `SendSecureMessage`, tidak lewat Kafka (BR-IDN-011).
 - Kode hanya dapat dipakai oleh pemilik identitas dalam sesi terautentikasi; percobaan dan pengiriman ulang dibatasi (FR-CONTACT-003).
 - Notification tidak menyimpan isi pesan aman di log maupun arsip pesan.
 
 ## 16.8 Kontrol Break-Glass
 
-- Perintah hanya tersedia di image Identity, dijalankan lewat akses pod yang memerlukan approval akses Kubernetes terpisah.
+- Perintah hanya tersedia di image Identity dan dijalankan lewat `docker compose exec` oleh pemilik mesin.
 - Prasyarat diperiksa di dalam perintah (admin bank ACTIVE < 2) dan tidak dapat dilewati dengan flag.
 - Setiap eksekusi menghasilkan `BreakGlassBootstrapExecuted`, alert critical ke tim keamanan, dan wajib ditinjau dalam 1 hari kerja.
 
@@ -1880,13 +1880,12 @@ Penghitung disimpan di Redis; bila Redis tidak tersedia, operasi verifikasi kont
 | Latensi P95 `GetContactPoints` | < 30 ms |
 | Latensi P95 kueri REST (daftar/detail) | < 300 ms |
 | Latensi P95 pengajuan dan tanda tangan permintaan | < 500 ms (termasuk `CheckPermission`) |
-| Throughput resolusi | 2.000 resolusi/detik berkelanjutan per pod |
+| Throughput resolusi | 2.000 resolusi/detik berkelanjutan per instance |
 | Penonaktifan → force logout | < 1 menit dari tanda tangan sampai sesi dicabut (p99) |
 
 ## 17.2 Skalabilitas
 
-- Pod stateless dengan Horizontal Pod Autoscaler berdasarkan CPU dan lag konsumer Kafka.
-- Resolusi dapat dilayani replika baca PostgreSQL; lag replikasi > 1 detik mengalihkan resolusi ke primary.
+- Container stateless, sehingga dapat dijalankan lebih dari satu instance tanpa perubahan kode.
 - Kafka dipartisi berdasarkan `identity_id` (atau `corporate_id` untuk event tingkat korporasi).
 - Operasi massal (dormansi, penutupan korporasi, anonimisasi) dijalankan per batch 500 identitas agar tidak mengunci tabel dan tidak membanjiri Authentication.
 
@@ -1894,9 +1893,9 @@ Penghitung disimpan di Redis; bila Redis tidak tersedia, operasi verifikasi kont
 
 | Komponen | SLA | Strategi |
 |---|---|---|
-| Identity Service (jalur resolusi) | 99,99% | Multi-AZ, minimum N+2 replika pod |
+| Identity Service (jalur resolusi) | 99,99% | Satu container, `restart: unless-stopped`, dan healthcheck |
 | Identity Service (REST admin) | 99,9% | Sama; boleh terdegradasi saat dependensi tidak tersedia |
-| PostgreSQL | 99,99% | Patroni HA (primary + 2 replika), failover < 30 detik |
+| PostgreSQL | 99,99% | Satu container dengan volume persisten |
 
 **Mode terdegradasi:**
 
@@ -1985,7 +1984,7 @@ Mengikuti §17.7 dan §17.8 PRD Autentikasi. Cadangan PostgreSQL Identity terenk
 
 **Risiko:** Gangguan Identity membuat Authentication tidak dapat me-resolve identitas.
 **Kemungkinan:** Rendah | **Dampak:** Tinggi
-**Mitigasi:** Cache 5 menit di Authentication (R-003 PRD Autentikasi); jalur resolusi tanpa dependensi ke Vault, Authorization, maupun konteks lain; SLA 99,99% dengan N+2 replika.
+**Mitigasi:** Cache 5 menit di Authentication (R-003 PRD Autentikasi); jalur resolusi tanpa dependensi ke Vault, Authorization, maupun konteks lain; SLA 99,99%.
 
 ## R-005: Ketidaktersediaan Authorization Menghentikan Maker-Signer
 

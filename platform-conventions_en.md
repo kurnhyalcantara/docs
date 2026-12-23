@@ -15,7 +15,7 @@
 2. Service Architecture
 3. Technology Stack
 4. API Transport
-5. Caller Authorization in the Mesh
+5. Network and Caller Authorization
 6. User Context from the API Gateway (`X-Authenticated-User`)
 7. REST Response Contract
 8. gRPC and Stream Error Handling
@@ -63,7 +63,7 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Each module is
 
 ## 2.4 Statelessness
 
-All pods are stateless. State is externalized to PostgreSQL, Redis, or Vault. Per-module details are in that module's PRD.
+All service containers are stateless, so more than one instance can run. State is externalized to PostgreSQL, Redis, or Vault. Per-module details are in that module's PRD.
 
 # 3. Technology Stack
 
@@ -77,11 +77,12 @@ All pods are stateless. State is externalized to PostgreSQL, Redis, or Vault. Pe
 | Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts: `.proto` for gRPC with the generated Go stubs |
 | Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
 | Database | PostgreSQL 16 | ACID compliance, strong encryption extensions |
-| Cache | Redis 7 (Cluster) | Low-latency caching and counters |
+| Cache | Redis 7 | Low-latency caching and counters |
 | Message Broker | Apache Kafka | Durable, ordered domain event delivery |
 | Secret Management | HashiCorp Vault | HSM integration, secret rotation, dynamic credentials |
-| Service Mesh | Istio | mTLS, traffic management, observability |
-| Container | Docker + Kubernetes | Cloud-native deployment, horizontal scaling |
+| API Gateway | Kong Gateway (OSS, DB-less mode with declarative configuration) | Token validation, rate limiting, routing, and `X-Authenticated-User` (§6) |
+| Frontends and BFFs | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | The browser talks only to its portal BFF; the BFF calls Kong or Authentication |
+| Container | Docker + Docker Compose | Runs every service and supporting component on one machine (§5.1) |
 | Observability | OpenTelemetry + Grafana Stack | Distributed tracing, metrics, log aggregation |
 
 # 4. API Transport
@@ -93,7 +94,7 @@ Transport is chosen by the communication pattern required, not by technology pre
 | Communication Pattern | Transport | Notes |
 |---|---|---|
 | Unary — called by a BFF, the mobile app, or through the API Gateway | **REST/JSON** | Default for every capability. BFFs reach only the REST port and **must not** use unary gRPC. |
-| Unary — communication between backend services (service-to-service) | **gRPC** | Only for callers that are other backend services inside the mesh, not BFFs. Service-to-service REST is **not allowed** and is rejected on the REST port (§5.2). |
+| Unary — communication between backend services (service-to-service) | **gRPC** | Only for callers that are other backend services on the internal network, not BFFs. Service-to-service REST is **not allowed** (§5.2). |
 | Server streaming (one request → many responses) | gRPC | The server pushes a series of messages to the client over a single stream. |
 | Client streaming (many requests → one response) | gRPC | The client sends a series of messages; the server replies with one summary. |
 | Bidirectional streaming (many ↔ many) | gRPC | Both sides send messages independently over a single stream. |
@@ -101,7 +102,7 @@ Transport is chosen by the communication pattern required, not by technology pre
 **Decision rules:**
 1. A need consumed by a BFF, the mobile app, or traffic from the API Gateway that can be met with one request and one response **must** be exposed as REST.
 2. A unary need consumed **only** by other backend services **must** be exposed as unary gRPC. If the same capability is also needed by a BFF, it is still exposed via REST for the BFF; both are served by the same use case and defined in both contracts.
-3. gRPC streaming is used when a need inherently requires one of the three streaming patterns above, regardless of the consumer (as long as it is inside the mesh). Short-interval REST polling that loads the system is a signal that the need should move to server streaming.
+3. gRPC streaming is used when a need inherently requires one of the three streaming patterns above, regardless of the consumer (as long as it is on the internal network). Short-interval REST polling that loads the system is a signal that the need should move to server streaming.
 
 ## 4.2 Contracts and Versions
 
@@ -113,32 +114,51 @@ Transport is chosen by the communication pattern required, not by technology pre
 
 ## 4.3 Ports and Servers
 
-1. **Separate ports** — the REST port and the gRPC port are separate so access policy can be set per port (§5).
+1. **Separate ports** — the REST port and the gRPC port are separate, so edge consumers and backend services use different doors (§5.2).
 2. **Optional gRPC server** — REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
-3. **Consumers separated per port, both ways** — the REST port serves only edge consumers (BFFs, the public API Gateway, the internal API Gateway); the gRPC port serves only backend services allowed per RPC.
+3. **Consumers separated per port, both ways** — the REST port serves only edge consumers (Kong and BFFs); the gRPC port serves only the backend services listed per RPC (§5.2).
 
-# 5. Caller Authorization in the Mesh
+# 5. Network and Caller Authorization
 
-## 5.1 SPIFFE ID
+## 5.1 Network Model (Docker Compose)
 
-All service-to-service communication uses Istio mTLS. Each pod's certificate carries the service identity in SPIFFE format (`spiffe://cluster.local/ns/<namespace>/sa/<service-account>`). Caller authorization uses this identity, not IPs or headers sent by the caller. A SPIFFE ID answers **which service** is calling; user identity is carried separately (§6).
+- Every service, database, and supporting component runs as a container in Docker Compose, on a single internal network (`backend`).
+- Only Kong and the two frontends (Next.js and Laravel) publish ports to the host. Backend services, PostgreSQL, Redis, Kafka, and Vault only open ports on the internal network (`expose`, not `ports`).
+- Containers on the internal network trust each other: there is no encryption and no identity verification between containers. This is accepted because all containers are run by a single owner and there is no real customer data. As a consequence, any container on the internal network can technically call any service's REST or gRPC port.
 
-## 5.2 REST Port
+```yaml
+# docker-compose.yml (excerpt)
+networks:
+  backend: {}
 
-The REST port accepts only edge consumers. Rejection is layered:
+services:
+  kong:
+    image: kong:3
+    ports: ["8000:8000"]            # the only API entry point from the host
+    networks: [backend]
+  corporate-portal:                 # Next.js (Corporate Portal BFF)
+    ports: ["3000:3000"]
+    networks: [backend]
+  identity-svc:
+    expose: ["8080", "9090"]        # REST and gRPC, internal network only
+    networks: [backend]
+```
 
-1. **Mesh** — the Istio `AuthorizationPolicy` on the REST port allows only the SPIFFE IDs on the module's REST port allowlist (default deny). Other callers get HTTP 403 from Envoy.
-2. **Application (defense in depth)** — the `kingler` middleware `httpapi.CallerAllowlist` reads the caller's SPIFFE ID from the `X-Forwarded-Client-Cert` header (sidecar configured with `forwardClientCertDetails: SANITIZE_SET`) and rejects callers outside the allowlist, including when the header is missing, with HTTP 403 and `ERR-ACCESS-001`.
-3. **Observability** — rejections are recorded in metrics and logs with the caller's SPIFFE ID, and alerted on.
-4. **Contract** — no service-to-service REST client is provided; backend-service needs are directed to the internal gRPC `service`.
+## 5.2 Caller Rules
 
-The allowlist is kept in a single service configuration (`server.rest_callers`) used both to generate the `AuthorizationPolicy` and by the middleware, so the two cannot drift. The allowlist contents and per-endpoint policies (e.g. a login endpoint that only one BFF may call) are set in the module PRD.
+The rules below are design rules. On Docker Compose they are kept through contracts and code review, not by the network.
 
-## 5.3 gRPC Port
+- **The REST port** is only for edge consumers: Kong, and BFFs for modules that BFFs call directly (e.g. login in Authentication).
+- **Service-to-service REST is not allowed.** No service-to-service REST client is provided; backend-service needs are directed to the internal gRPC `service`.
+- **The gRPC port** is only for the backend services listed per RPC in the module PRD. BFFs do not use gRPC.
 
-1. **Internal mesh only** — gRPC endpoints are not exposed to the internet or to mobile apps.
-2. **Enforced in the mesh only, per RPC** — authorization on the gRPC port is enforced only by an Istio `AuthorizationPolicy`, with no re-check in the application. The policy is default deny, and each RPC (path `/probopass.<module>.v1.<Service>/<Method>`) allows only the consumer SPIFFE IDs listed for it in the module PRD. BFFs are never allowed. Rejected callers get `PERMISSION_DENIED` from Envoy.
-3. **Policy ships with its RPC** — until an internal or streaming RPC has shipped, the gRPC server does not run (§4.3) and no gRPC policy is maintained. The policy for an RPC must exist before that RPC ships, because trust in the `x-authenticated-user` metadata (§6 rule 4) depends on it.
+## 5.3 BFF Client Credentials
+
+A BFF that calls a service directly, without Kong (e.g. login and refresh in Authentication), is an OAuth confidential client. BFFs run on servers, so they can hold a secret safely.
+
+- The BFF sends `client_id` and `client_secret` in the `Authorization: Basic` header. The secret is kept in Vault (or an uncommitted `.env` file) and can be rotated.
+- Missing or wrong credentials are rejected with HTTP 403 and `ERR-ACCESS-001`.
+- The verified client identity determines the realm, the `aud` claim, and the session policy (Authentication PRD FR-LOGIN-001a). Values in the request body are never used for this.
 
 # 6. User Context from the API Gateway (`X-Authenticated-User`)
 
@@ -163,11 +183,12 @@ All values are strings (except `aud` and `amr`, string arrays), following the §
 
 Rules:
 1. **Client-supplied header is dropped.** Kong removes any `X-Authenticated-User` sent by the client before adding its own. A request to an endpoint that requires a token, but whose token is invalid, is rejected at Kong and not forwarded.
-2. **Trusted only from the API Gateway.** The header is not signed, so a service trusts it only when its direct caller is the API Gateway, proven by SPIFFE ID with the REST port allowlist (§5.2). In `kingler`, the `httpapi.AuthenticatedUser` middleware runs after `CallerAllowlist`.
-3. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
-4. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it only because that RPC's `AuthorizationPolicy` limits its callers to allowed backend services (§5.3). A service must not create or modify user context itself.
-5. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
-6. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list; domain services keep no session context cache.
+2. **Trusted because Kong is the only entry point.** The header is not signed. From outside, the only way to a service's REST port is through Kong, because services do not publish ports to the host (§5.1). Inside the internal network, the header is trusted as is; another container could technically send a forged header, and this risk is accepted (§5.1). In `kingler`, the header is read by the `httpapi.AuthenticatedUser` middleware.
+3. **Services also called directly by BFFs do not use this header.** When a service's REST port also accepts callers other than the API Gateway (e.g. Authentication, which BFFs call for login), those callers could send a forged header. Such a service ignores `X-Authenticated-User` and verifies the Access Token in the `Authorization` header itself.
+4. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
+5. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it because the internal network is trusted (§5.1). A service must not create or modify user context itself.
+6. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
+7. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list; domain services keep no session context cache.
 
 # 7. REST Response Contract
 
@@ -175,7 +196,7 @@ Rules:
 
 - JSON, HTTPS mandatory, versioned in the path (§4.2).
 - Responses are rendered by the `kingler` HTTP renderer.
-- **HTTP status:** 200 for every success response and every business error (invalid credentials, not found, invalid request body, etc.). There are no 204 No Content responses. These keep their real HTTP status: `ERR-ACCESS-001` (403, §5.2), the rate-limit family (429), system errors (5xx), and other exceptions set by the module PRD.
+- **HTTP status:** 200 for every success response and every business error (invalid credentials, not found, invalid request body, etc.). There are no 204 No Content responses. These keep their real HTTP status: `ERR-ACCESS-001` (403, §5.3), the rate-limit family (429), system errors (5xx), and other exceptions set by the module PRD.
 - Every response body, success or error, always carries `code`, `code_client`, `title`, and `detail` at the top level.
 - **All scalar fields in requests and responses are strings**: numbers and booleans are written as strings (e.g. `"expires_in": "900"`); arrays and objects stay as they are, with string elements.
 - An error without a business code (unexpected failure) is returned with `code` `ERR-SYSTEM-001` and its real HTTP status.
@@ -234,7 +255,7 @@ These codes apply to every service and must exist in `rc_general`:
 |---|---|
 | `00` | Success |
 | `ERR-SYSTEM-001` | System or unexpected failure |
-| `ERR-ACCESS-001` | Caller not allowed on the REST port (HTTP 403, §5.2) |
+| `ERR-ACCESS-001` | Caller not allowed (HTTP 403): missing or wrong BFF client credentials (§5.3) |
 | `ERR-REQUEST-*` | Request validation errors (required fields, format, length); code numbers are set in the shared catalog |
 
 Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) and are listed in the module PRD.
@@ -244,7 +265,7 @@ Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) 
 - **Error code parity** — use cases return business-coded errors (`code`, `code_client`, and extra data). The `AppError` interceptor maps them to standard gRPC status codes (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, etc.) and carries `code`, `code_client`, and extra data in `google.rpc.ErrorInfo` (`reason` and `metadata`). Human-readable text (`title`, `detail`) is not sent over gRPC: at the REST edge both are resolved from the response code catalog (§7.4).
 - **Success without a code** — gRPC messages carry only the payload; `err == nil` means success.
 - **Caller side** — outbound gRPC connections use the `ClientAppError` interceptor (`kingler`), so upstream errors arrive as the same `apperror`: business errors keep their `code`, `code_client`, and extra data, while transport failures and upstream system errors become `ERR-SYSTEM-001`. The calling adapter decides explicitly whether to pass the upstream code to its own client or map it to its own code; catalog lookup always uses the calling service's own feature.
-- **Stream management** — every stream must have a maximum lifetime (max connection age), keepalive, and a limit on concurrent streams per caller, so long-lived streams neither block rolling deployments nor exhaust pod resources.
+- **Stream management** — every stream must have a maximum lifetime (max connection age), keepalive, and a limit on concurrent streams per caller, so long-lived streams neither block container restarts nor exhaust resources.
 - **Observability** — OpenTelemetry gRPC interceptors and HTTP middleware are installed for every RPC and endpoint; gRPC callers get trace context through standard OpenTelemetry propagation. Per-stream metrics (duration, message count, close reason) are recorded separately from REST metrics.
 
 # 9. Domain Events: Outbox and Inbox
@@ -274,7 +295,7 @@ CREATE INDEX outbox_sent_at_idx ON outbox (sent_at) WHERE sent_at IS NOT NULL;
 
 ## 9.2 Relay
 
-- Only one relay is active per database (leader election through a PostgreSQL advisory lock); other replicas stand by.
+- Only one relay is active per database (leader election through a PostgreSQL advisory lock); other instances stand by.
 - Events are published in batches, ordered by `id`.
 - If publishing fails, the whole batch stays unsent and is retried with backoff. There is no dead letter, so an event that keeps failing blocks the events after it. An alert is mandatory on the `outbox.oldest_unsent_age` metric; failures are also logged and counted in `outbox.publish_errors`.
 - Sent rows are deleted after 72 hours. The outbox table is not an audit archive; audit retention lives in the Kafka topic.

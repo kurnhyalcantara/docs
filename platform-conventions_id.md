@@ -15,7 +15,7 @@
 2. Arsitektur Service
 3. Tumpukan Teknologi
 4. Transport API
-5. Otorisasi Pemanggil di Mesh
+5. Jaringan dan Otorisasi Pemanggil
 6. Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
 7. Kontrak Respons REST
 8. Penanganan Galat gRPC dan Stream
@@ -63,7 +63,7 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Setiap modul a
 
 ## 2.4 Statelessness
 
-Seluruh pod bersifat stateless. State dieksternalisasi ke PostgreSQL, Redis, atau Vault. Rincian per modul ada di PRD modul tersebut.
+Seluruh container service bersifat stateless, sehingga dapat dijalankan lebih dari satu instance. State dieksternalisasi ke PostgreSQL, Redis, atau Vault. Rincian per modul ada di PRD modul tersebut.
 
 # 3. Tumpukan Teknologi
 
@@ -77,11 +77,12 @@ Seluruh pod bersifat stateless. State dieksternalisasi ke PostgreSQL, Redis, ata
 | Repositori Kontrak | `probopass` (`github.com/kurnhyalcantara/probopass`) | Kontrak terpusat: `.proto` untuk gRPC beserta stub Go hasil generate |
 | Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC, router dan middleware HTTP, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, dan katalog kode respons `errcatalog` |
 | Basis Data | PostgreSQL 16 | Kepatuhan ACID, ekstensi enkripsi yang kuat |
-| Cache | Redis 7 (Cluster) | Cache dan penghitung berlatensi rendah |
+| Cache | Redis 7 | Cache dan penghitung berlatensi rendah |
 | Message Broker | Apache Kafka | Pengiriman domain event yang durabel dan terurut |
 | Manajemen Rahasia | HashiCorp Vault | Integrasi HSM, rotasi rahasia, kredensial dinamis |
-| Service Mesh | Istio | mTLS, manajemen trafik, observabilitas |
-| Kontainer | Docker + Kubernetes | Deployment cloud-native, penskalaan horizontal |
+| API Gateway | Kong Gateway (OSS, mode DB-less dengan konfigurasi deklaratif) | Validasi token, rate limit, routing, dan `X-Authenticated-User` (§6) |
+| Frontend dan BFF | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | Peramban hanya berbicara dengan BFF portalnya; BFF memanggil Kong atau Authentication |
+| Kontainer | Docker + Docker Compose | Menjalankan seluruh service dan infrastruktur pendukung di satu mesin (§5.1) |
 | Observabilitas | OpenTelemetry + Grafana Stack | Distributed tracing, metrik, agregasi log |
 
 # 4. Transport API
@@ -93,7 +94,7 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 | Pola Komunikasi | Transport | Keterangan |
 |---|---|---|
 | Unary — dipanggil BFF, aplikasi mobile, atau melalui API Gateway | **REST/JSON** | Default untuk seluruh kapabilitas. BFF hanya mengakses port REST dan **tidak boleh** memakai gRPC unary. |
-| Unary — komunikasi antar service backend (service-to-service) | **gRPC** | Hanya untuk pemanggil service backend lain di dalam mesh, bukan BFF. REST antar service backend **tidak diizinkan** dan ditolak di port REST (§5.2). |
+| Unary — komunikasi antar service backend (service-to-service) | **gRPC** | Hanya untuk pemanggil service backend lain di network internal, bukan BFF. REST antar service backend **tidak diizinkan** (§5.2). |
 | Server streaming (satu request → banyak response) | gRPC | Server mendorong rangkaian pesan ke client melalui satu stream. |
 | Client streaming (banyak request → satu response) | gRPC | Client mengirim rangkaian pesan, server membalas satu ringkasan. |
 | Bidirectional streaming (banyak ↔ banyak) | gRPC | Kedua pihak mengirim pesan secara independen di atas satu stream. |
@@ -101,7 +102,7 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 **Aturan keputusan:**
 1. Kebutuhan yang dikonsumsi BFF, aplikasi mobile, atau lalu lintas dari API Gateway dan dapat dipenuhi dengan satu request dan satu response **wajib** diekspos sebagai REST.
 2. Kebutuhan unary yang **hanya** dikonsumsi service backend lain **wajib** diekspos sebagai gRPC unary. Bila kapabilitas yang sama juga dibutuhkan BFF, kapabilitas tersebut tetap diekspos via REST untuk BFF; keduanya dilayani oleh use case yang sama dan didefinisikan di kedua kontrak.
-3. gRPC streaming dipakai bila kebutuhan secara inheren memerlukan salah satu dari tiga pola streaming di atas, siapa pun konsumennya (selama berada di dalam mesh). Polling REST berinterval pendek yang membebani sistem merupakan sinyal bahwa kebutuhan tersebut sebaiknya dipindah ke server streaming.
+3. gRPC streaming dipakai bila kebutuhan secara inheren memerlukan salah satu dari tiga pola streaming di atas, siapa pun konsumennya (selama berada di network internal). Polling REST berinterval pendek yang membebani sistem merupakan sinyal bahwa kebutuhan tersebut sebaiknya dipindah ke server streaming.
 
 ## 4.2 Kontrak dan Versi
 
@@ -113,32 +114,51 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 
 ## 4.3 Port dan Server
 
-1. **Port terpisah** — port REST dan port gRPC dipisah agar kebijakan akses dapat ditetapkan per port (§5).
+1. **Port terpisah** — port REST dan port gRPC dipisah, sehingga konsumen tepi dan service backend memakai pintu yang berbeda (§5.2).
 2. **Server gRPC opsional** — REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
-3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi (BFF, API Gateway publik, API Gateway internal); port gRPC hanya melayani service backend yang diizinkan per RPC.
+3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi (Kong dan BFF); port gRPC hanya melayani service backend yang tercantum per RPC (§5.2).
 
-# 5. Otorisasi Pemanggil di Mesh
+# 5. Jaringan dan Otorisasi Pemanggil
 
-## 5.1 SPIFFE ID
+## 5.1 Model Jaringan (Docker Compose)
 
-Seluruh komunikasi antar service memakai mTLS Istio. Sertifikat setiap pod memuat identitas service dalam format SPIFFE (`spiffe://cluster.local/ns/<namespace>/sa/<service-account>`). Otorisasi pemanggil memakai identitas ini, bukan IP atau header yang dikirim pemanggil. SPIFFE ID menjawab **service mana** yang memanggil; identitas pengguna dibawa terpisah (§6).
+- Seluruh service, basis data, dan infrastruktur pendukung berjalan sebagai container di Docker Compose, dalam satu network internal (`backend`).
+- Hanya Kong dan kedua frontend (Next.js dan Laravel) yang mem-publish port ke host. Service backend, PostgreSQL, Redis, Kafka, dan Vault hanya membuka port di network internal (`expose`, bukan `ports`).
+- Container di network internal saling dipercaya: tidak ada enkripsi maupun verifikasi identitas antar container. Ini diterima karena seluruh container dijalankan oleh satu pemilik dan tidak ada data nasabah asli. Konsekuensinya, container mana pun di network internal secara teknis dapat memanggil port REST atau gRPC service mana pun.
 
-## 5.2 Port REST
+```yaml
+# docker-compose.yml (cuplikan)
+networks:
+  backend: {}
 
-Port REST hanya menerima konsumen tepi. Penolakan berlapis:
+services:
+  kong:
+    image: kong:3
+    ports: ["8000:8000"]            # satu-satunya pintu masuk API dari host
+    networks: [backend]
+  corporate-portal:                 # Next.js (BFF Corporate Portal)
+    ports: ["3000:3000"]
+    networks: [backend]
+  identity-svc:
+    expose: ["8080", "9090"]        # REST dan gRPC, hanya di network internal
+    networks: [backend]
+```
 
-1. **Mesh** — `AuthorizationPolicy` Istio pada port REST hanya mengizinkan SPIFFE ID dalam allowlist port REST modul (default deny). Pemanggil lain mendapat HTTP 403 dari Envoy.
-2. **Aplikasi (defense in depth)** — middleware `kingler` `httpapi.CallerAllowlist` membaca SPIFFE ID pemanggil dari header `X-Forwarded-Client-Cert` (sidecar dikonfigurasi `forwardClientCertDetails: SANITIZE_SET`) dan menolak pemanggil di luar allowlist, termasuk bila header tidak ada, dengan HTTP 403 dan `ERR-ACCESS-001`.
-3. **Observabilitas** — penolakan dicatat di metrik dan log beserta SPIFFE ID pemanggil, dan di-alert.
-4. **Kontrak** — tidak ada client REST antar service yang disediakan; kebutuhan service backend diarahkan ke `service` gRPC internal.
+## 5.2 Aturan Pemanggil
 
-Allowlist disimpan di satu konfigurasi service (`server.rest_callers`) yang dipakai untuk men-generate `AuthorizationPolicy` dan dibaca middleware, agar keduanya tidak menyimpang. Isi allowlist dan kebijakan per endpoint (mis. endpoint login yang hanya boleh dipanggil satu BFF) ditetapkan di PRD modul.
+Aturan berikut adalah aturan desain. Di Docker Compose, aturan ini dijaga lewat kontrak dan review kode, bukan oleh jaringan.
 
-## 5.3 Port gRPC
+- **Port REST** hanya untuk konsumen tepi: Kong, dan BFF untuk modul yang dipanggil BFF secara langsung (mis. login di Authentication).
+- **REST antar service backend tidak diizinkan.** Tidak ada client REST antar service yang disediakan; kebutuhan service backend diarahkan ke `service` gRPC internal.
+- **Port gRPC** hanya untuk service backend yang tercantum per RPC di PRD modul. BFF tidak memakai gRPC.
 
-1. **Hanya internal mesh** — endpoint gRPC tidak diekspos ke internet maupun aplikasi mobile.
-2. **Penegakan di mesh saja, per RPC** — otorisasi port gRPC hanya ditegakkan `AuthorizationPolicy` Istio, tanpa pemeriksaan ulang di aplikasi. Kebijakannya default deny, dan setiap RPC (path `/probopass.<modul>.v1.<Service>/<Method>`) hanya mengizinkan SPIFFE ID konsumen yang tercantum untuknya di PRD modul. BFF tidak pernah diizinkan. Pemanggil yang ditolak mendapat `PERMISSION_DENIED` dari Envoy.
-3. **Kebijakan dibuat bersama RPC-nya** — selama belum ada RPC internal atau streaming yang dirilis, server gRPC tidak dijalankan (§4.3) dan tidak ada kebijakan gRPC yang dikelola. Kebijakan untuk sebuah RPC wajib ada sebelum RPC itu dirilis, karena kepercayaan metadata `x-authenticated-user` (§6 poin 4) bergantung padanya.
+## 5.3 Kredensial Client BFF
+
+BFF yang memanggil service secara langsung, tanpa Kong (mis. login dan refresh di Authentication), adalah OAuth confidential client. BFF berjalan di server, sehingga aman menyimpan secret.
+
+- BFF mengirim `client_id` dan `client_secret` lewat header `Authorization: Basic`. Secret disimpan di Vault (atau file `.env` yang tidak di-commit) dan dapat dirotasi.
+- Kredensial yang tidak ada atau salah ditolak dengan HTTP 403 dan `ERR-ACCESS-001`.
+- Identitas client yang terverifikasi menentukan realm, klaim `aud`, dan kebijakan sesi (PRD Autentikasi FR-LOGIN-001a). Nilai di body request tidak pernah dipakai untuk menentukannya.
 
 # 6. Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
 
@@ -163,11 +183,12 @@ Seluruh nilai bertipe string (kecuali `aud` dan `amr`, array string), sesuai kon
 
 Ketentuan:
 1. **Header dari client dibuang.** Kong menghapus `X-Authenticated-User` yang dikirim client sebelum menambahkan nilainya sendiri. Request ke endpoint yang mensyaratkan token, tetapi tokennya tidak valid, ditolak di Kong dan tidak diteruskan.
-2. **Dipercaya hanya dari API Gateway.** Header tidak ditandatangani, sehingga service hanya memercayainya bila pemanggil langsungnya API Gateway, dibuktikan lewat SPIFFE ID dengan allowlist port REST (§5.2). Di `kingler`, middleware `httpapi.AuthenticatedUser` dipasang setelah `CallerAllowlist`.
-3. **Header tidak sah ditolak.** Header yang tidak ada, muncul lebih dari sekali, bukan JSON yang valid, atau `identity_id`-nya kosong membuat request ditolak sebagai tidak terautentikasi (HTTP 401). Service tidak jatuh kembali ke membaca `Authorization`.
-4. **Propagasi antar service.** Bila service A memanggil service B lewat gRPC dalam rangka request pengguna, A meneruskan JSON yang sama tanpa diubah sebagai metadata gRPC `x-authenticated-user`. B memercayainya hanya karena `AuthorizationPolicy` RPC tersebut membatasi pemanggilnya ke service backend yang diizinkan (§5.3). Service tidak boleh membuat atau mengubah konteks pengguna sendiri.
-5. **Pemrosesan asinkron.** Consumer Kafka dan job terjadwal tidak memiliki header ini. Konteks pengguna yang dibutuhkan dibawa di payload event.
-6. **Kesegaran.** Isi header mencerminkan token yang divalidasi pada request itu. Token yang dicabut berhenti diteruskan begitu `jti`-nya masuk daftar pencabutan; tidak ada cache konteks sesi di service domain.
+2. **Dipercaya karena hanya Kong yang menjadi pintu masuk.** Header tidak ditandatangani. Dari luar, satu-satunya jalan ke port REST service adalah Kong, karena service tidak mem-publish port ke host (§5.1). Di dalam network internal, header dipercaya apa adanya; container lain secara teknis dapat mengirim header palsu, dan risiko ini diterima (§5.1). Di `kingler`, header dibaca middleware `httpapi.AuthenticatedUser`.
+3. **Service yang juga dipanggil BFF langsung tidak memakai header ini.** Bila port REST sebuah service juga menerima pemanggil selain API Gateway (mis. Authentication, yang dipanggil BFF untuk login), pemanggil itu dapat mengirim header palsu. Service seperti ini mengabaikan `X-Authenticated-User` dan memverifikasi Access Token di header `Authorization` sendiri.
+4. **Header tidak sah ditolak.** Header yang tidak ada, muncul lebih dari sekali, bukan JSON yang valid, atau `identity_id`-nya kosong membuat request ditolak sebagai tidak terautentikasi (HTTP 401). Service tidak jatuh kembali ke membaca `Authorization`.
+5. **Propagasi antar service.** Bila service A memanggil service B lewat gRPC dalam rangka request pengguna, A meneruskan JSON yang sama tanpa diubah sebagai metadata gRPC `x-authenticated-user`. B memercayainya karena network internal dipercaya (§5.1). Service tidak boleh membuat atau mengubah konteks pengguna sendiri.
+6. **Pemrosesan asinkron.** Consumer Kafka dan job terjadwal tidak memiliki header ini. Konteks pengguna yang dibutuhkan dibawa di payload event.
+7. **Kesegaran.** Isi header mencerminkan token yang divalidasi pada request itu. Token yang dicabut berhenti diteruskan begitu `jti`-nya masuk daftar pencabutan; tidak ada cache konteks sesi di service domain.
 
 # 7. Kontrak Respons REST
 
@@ -175,7 +196,7 @@ Ketentuan:
 
 - JSON, wajib HTTPS, terversi di path (§4.2).
 - Respons dirender oleh renderer HTTP `kingler`.
-- **Status HTTP:** 200 untuk seluruh respons sukses dan seluruh error bisnis (kredensial tidak valid, data tidak ditemukan, body request tidak valid, dll.). Tidak ada respons 204 No Content. Yang tetap memakai status HTTP asli: `ERR-ACCESS-001` (403, §5.2), keluarga rate limit (429), error sistem (5xx), dan pengecualian lain yang ditetapkan PRD modul.
+- **Status HTTP:** 200 untuk seluruh respons sukses dan seluruh error bisnis (kredensial tidak valid, data tidak ditemukan, body request tidak valid, dll.). Tidak ada respons 204 No Content. Yang tetap memakai status HTTP asli: `ERR-ACCESS-001` (403, §5.3), keluarga rate limit (429), error sistem (5xx), dan pengecualian lain yang ditetapkan PRD modul.
 - Setiap body respons, sukses maupun galat, selalu membawa `code`, `code_client`, `title`, dan `detail` di level atas.
 - **Seluruh field skalar pada request dan response bertipe string**: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string.
 - Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli.
@@ -234,7 +255,7 @@ Kode berikut berlaku di semua service dan wajib ada di `rc_general`:
 |---|---|
 | `00` | Sukses |
 | `ERR-SYSTEM-001` | Kegagalan sistem atau tak terduga |
-| `ERR-ACCESS-001` | Pemanggil tidak diizinkan di port REST (HTTP 403, §5.2) |
+| `ERR-ACCESS-001` | Pemanggil tidak diizinkan (HTTP 403): kredensial client BFF tidak ada atau salah (§5.3) |
 | `ERR-REQUEST-*` | Galat validasi request (field wajib, format, panjang); nomor kode ditetapkan di katalog bersama |
 
 Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan dicantumkan di PRD modul.
@@ -244,7 +265,7 @@ Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan
 - **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons (§7.4).
 - **Sukses tanpa kode** — message gRPC hanya memuat payload; `err == nil` berarti sukses.
 - **Sisi pemanggil** — koneksi gRPC keluar dipasangi interceptor `ClientAppError` (`kingler`), sehingga error upstream diterima sebagai `apperror` yang sama: error bisnis tetap membawa `code`, `code_client`, dan data tambahannya, sedangkan kegagalan transport dan error sistem upstream menjadi `ERR-SYSTEM-001`. Adapter pemanggil memutuskan secara eksplisit apakah meneruskan kode upstream ke kliennya atau memetakannya ke kode sendiri; cakupan lookup katalog selalu memakai fitur milik service pemanggil.
-- **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi rolling deployment maupun menghabiskan resource pod.
+- **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi restart container maupun menghabiskan resource.
 - **Observabilitas** — interceptor gRPC dan middleware HTTP OpenTelemetry dipasang untuk seluruh RPC dan endpoint; pemanggil gRPC memperoleh konteks trace lewat propagasi OpenTelemetry standar. Metrik per stream (durasi, jumlah pesan, alasan penutupan) dicatat terpisah dari metrik REST.
 
 # 9. Domain Event: Outbox dan Inbox
@@ -274,7 +295,7 @@ CREATE INDEX outbox_sent_at_idx ON outbox (sent_at) WHERE sent_at IS NOT NULL;
 
 ## 9.2 Relay
 
-- Hanya satu relay yang aktif per database (leader election lewat advisory lock PostgreSQL); replika lain siaga.
+- Hanya satu relay yang aktif per database (leader election lewat advisory lock PostgreSQL); instance lain siaga.
 - Event dipublikasikan per batch, berurutan menurut `id`.
 - Bila publikasi gagal, seluruh batch tetap belum terkirim dan dicoba ulang dengan backoff. Tidak ada dead-letter, sehingga satu event yang terus gagal menahan event sesudahnya. Alert wajib dipasang pada metrik `outbox.oldest_unsent_age`; kegagalan juga dicatat di log dan metrik `outbox.publish_errors`.
 - Baris yang sudah terkirim dihapus setelah 72 jam. Tabel outbox bukan arsip audit; retensi audit ada di topik Kafka.
