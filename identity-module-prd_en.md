@@ -5,7 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-21
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `adr/0001-rest-chi-grpc-internal.md`
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD)
 
 ---
 

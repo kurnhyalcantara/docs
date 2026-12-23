@@ -5,7 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-23
-**Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD), `adr/0001-rest-chi-grpc-internal.md`
+**Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD)
 
 ---
 
@@ -70,7 +70,7 @@ All service containers are stateless, so more than one instance can run. State i
 | Layer | Technology | Rationale |
 |---|---|---|
 | Runtime | Go 1.26+ | Performance, low memory footprint, single static binary deployment |
-| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (see ADR-0001) |
+| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (§4.4) |
 | API Protocol (primary) | REST/JSON over HTTPS | All unary (request–response) interactions; easiest to consume for BFFs, mobile apps, and the API gateway |
 | API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §4 |
 | Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection for the `.proto` contracts |
@@ -117,6 +117,32 @@ Transport is chosen by the communication pattern required, not by technology pre
 1. **Separate ports** — the REST port and the gRPC port are separate, so edge consumers and backend services use different doors (§5.2).
 2. **Optional gRPC server** — REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
 3. **Consumers separated per port, both ways** — the REST port serves only edge consumers (Kong and BFFs); the gRPC port serves only the backend services listed per RPC (§5.2).
+
+## 4.4 Decision Background: REST with chi, not grpc-gateway
+
+Decided 2026-12-15, and updated 2026-12-22 (REST without a code generator and without OpenAPI).
+
+**Context.** The initial design derived REST from `.proto` through grpc-gateway: every REST endpoint was a gRPC RPC annotated with `google.api.http`, and the gateway forwarded requests to the service's own gRPC server over a loopback connection. When the success envelope and the `rc_*` catalog were implemented, the costs became visible:
+
+- The success envelope had to be injected through a hook (`WithForwardResponseRewriter`), with special cases for streaming routes.
+- HTTP status was derived from gRPC codes, so HTTP 200 for business errors, 429, and 204 had to be forced through configuration.
+- gRPC metadata leaked into HTTP as `Grpc-Metadata-*` headers unless filtered.
+- The loopback added a hop and double serialization per request, and the gRPC server could not be turned off.
+- Every public RPC was also available on the gRPC port, although no backend service needed it there.
+- Typical BFF needs (cookies, security headers, per-endpoint rate limits) had to be handled outside the grpc-gateway model.
+
+**Options considered:**
+
+| Option | Pros | Cons |
+|---|---|---|
+| A. Keep grpc-gateway | One `.proto` contract for REST and gRPC | All the costs above remain; fits only when most capabilities are needed on both REST and gRPC, which is not the case on this platform (§4.1) |
+| **B. REST with chi (chosen)** | Full HTTP control (status, headers, cookies, envelope, RFC 7807) without hooks; no loopback; the gRPC port holds only internal and streaming RPCs | Two contracts; middleware needs HTTP and gRPC counterparts; extra REST DTO mappers |
+| C. Connect-RPC + Vanguard | No loopback; still one proto contract | REST still follows the gRPC model; Vanguard is still v0.x; `kingler` would have to migrate off `grpc-go` |
+
+**Accepted consequences:**
+- **Two contracts.** REST is specified in §11 of the module PRD, gRPC in `.proto` in `probopass`. REST has no automatic lint or breaking-change detection like `buf lint`/`buf breaking`; changes are reviewed as document changes and guarded by handler tests (§4.2).
+- **Duplicated middleware.** Request ID, logging, recovery, and error mapping need HTTP and gRPC versions. The logic (`apperror`, `errcatalog`) is shared; only the adapters are duplicated.
+- **Capabilities needed on both transports** are defined in both contracts, with one use case and two adapters (§4.1 rule 2).
 
 # 5. Network and Caller Authorization
 

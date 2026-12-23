@@ -5,7 +5,7 @@
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-06-30
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity), `adr/0001-rest-chi-grpc-internal.md`
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity)
 
 ---
 

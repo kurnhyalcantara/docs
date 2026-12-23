@@ -5,7 +5,7 @@
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-23
-**Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity), `adr/0001-rest-chi-grpc-internal.md`
+**Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity)
 
 ---
 
@@ -70,7 +70,7 @@ Seluruh container service bersifat stateless, sehingga dapat dijalankan lebih da
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
 | Runtime | Go 1.26+ | Performa tinggi, penggunaan memori rendah, deployment sebagai binary statis tunggal |
-| Framework | `go-chi/chi` v5; `grpc-go` | REST ditulis manual dengan router chi, tanpa code generator; gRPC hanya untuk RPC internal antar service dan streaming (lihat ADR-0001) |
+| Framework | `go-chi/chi` v5; `grpc-go` | REST ditulis manual dengan router chi, tanpa code generator; gRPC hanya untuk RPC internal antar service dan streaming (§4.4) |
 | Protokol API (utama) | REST/JSON over HTTPS | Seluruh interaksi unary (request–response); paling mudah dikonsumsi BFF, aplikasi mobile, dan API gateway |
 | Protokol API (sekunder) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary antar service backend (bukan BFF) dan kebutuhan streaming (server, client, bidirectional); lihat §4 |
 | Tooling Kontrak | Buf (`buf lint`, `buf breaking`) | Linting dan deteksi breaking change pada kontrak `.proto` |
@@ -117,6 +117,32 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 1. **Port terpisah** — port REST dan port gRPC dipisah, sehingga konsumen tepi dan service backend memakai pintu yang berbeda (§5.2).
 2. **Server gRPC opsional** — REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
 3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi (Kong dan BFF); port gRPC hanya melayani service backend yang tercantum per RPC (§5.2).
+
+## 4.4 Latar Keputusan: REST dengan chi, bukan grpc-gateway
+
+Diputuskan 2026-12-15, dan diperbarui 2026-12-22 (REST tanpa code generator dan tanpa OpenAPI).
+
+**Konteks.** Rancangan awal membuat REST dari `.proto` lewat grpc-gateway: setiap endpoint REST adalah RPC gRPC beranotasi `google.api.http`, dan gateway meneruskan request ke server gRPC sendiri lewat koneksi loopback. Saat envelope sukses dan katalog `rc_*` diterapkan, biayanya terlihat:
+
+- Envelope sukses harus disisipkan lewat hook (`WithForwardResponseRewriter`), dengan kasus khusus untuk route streaming.
+- Status HTTP diturunkan dari kode gRPC, sehingga HTTP 200 untuk error bisnis, 429, dan 204 harus dipaksakan lewat konfigurasi.
+- Metadata gRPC bocor ke HTTP sebagai header `Grpc-Metadata-*` bila tidak disaring.
+- Loopback menambah satu hop dan serialisasi ganda per request, dan server gRPC tidak dapat dimatikan.
+- Seluruh RPC publik ikut tersedia di port gRPC, padahal tidak ada service backend yang membutuhkannya.
+- Kebutuhan khas BFF (cookie, header keamanan, rate limit per endpoint) harus dikerjakan di luar model grpc-gateway.
+
+**Opsi yang ditimbang:**
+
+| Opsi | Kelebihan | Kekurangan |
+|---|---|---|
+| A. Tetap grpc-gateway | Satu kontrak `.proto` untuk REST dan gRPC | Seluruh biaya di atas tetap ada; tepat hanya bila sebagian besar kapabilitas dibutuhkan di REST dan gRPC sekaligus, dan di platform ini tidak demikian (§4.1) |
+| **B. REST dengan chi (dipilih)** | Kontrol HTTP penuh (status, header, cookie, envelope, RFC 7807) tanpa hook; tanpa loopback; port gRPC hanya berisi RPC internal dan streaming | Dua kontrak; middleware perlu padanan HTTP dan gRPC; mapper DTO REST tambahan |
+| C. Connect-RPC + Vanguard | Tanpa loopback; tetap satu kontrak proto | REST tetap mengikuti model gRPC; Vanguard masih v0.x; `kingler` harus migrasi dari `grpc-go` |
+
+**Konsekuensi yang diterima:**
+- **Dua kontrak.** REST dispesifikasikan di §11 PRD modul, gRPC di `.proto` `probopass`. REST tidak punya lint maupun deteksi breaking change otomatis seperti `buf lint`/`buf breaking`; perubahannya ditinjau lewat review dokumen dan dijaga test handler (§4.2).
+- **Middleware ganda.** Request ID, logging, recovery, dan pemetaan error perlu versi HTTP dan gRPC. Logikanya (`apperror`, `errcatalog`) dipakai bersama; yang ganda hanya adaptornya.
+- **Kapabilitas yang dibutuhkan di kedua transport** didefinisikan di kedua kontrak, dengan satu use case dan dua adapter (§4.1 aturan 2).
 
 # 5. Jaringan dan Otorisasi Pemanggil
 
