@@ -5,7 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-21
-**Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `adr/0001-rest-chi-grpc-internal.md`
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `adr/0001-rest-chi-grpc-internal.md`
 
 ---
 
@@ -876,7 +876,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 # 10. Architecture
 
 ## 10.1 Architectural Style
-Same as the Authentication Module (§10.1 of the Authentication PRD): Hexagonal Architecture (Ports and Adapters) + Clean Architecture, an independently deployable microservice, with `domain`, `usecase`, `repository`, `validator`, and `delivery` layers.
+Follows §2 of the Platform Conventions: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, an independently deployable microservice, with `domain`, `usecase`, `repository`, and `delivery` (including `delivery/validator`) layers.
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -905,7 +905,7 @@ Same as the Authentication Module (§10.1 of the Authentication PRD): Hexagonal 
 
 ## 10.2 Technology Stack
 
-Follows §10.2 of the Authentication PRD and ADR-0001: Go, `go-chi/chi` v5 for REST (handwritten, no code generator), `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Identity-specific additions:
+Follows §3 of the Platform Conventions: Go, `go-chi/chi` v5 for REST (handwritten, no code generator), `grpc-go` for internal RPC, contracts in `probopass` (package `probopass.identity.v1`), the `kingler` platform library, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Identity-specific additions:
 
 | Layer | Technology | Rationale |
 |---|---|---|
@@ -923,11 +923,11 @@ All pods are stateless:
 
 ## 10.4 Outbox and Inbox Pattern
 
-Same as §10.4 of the Authentication PRD (`kingler/pkg/platform/outbox` and `inbox`). The Kafka record key is `identity_id`; for corporate-level events (`CorporateIdentitiesSuspended`, `AdminDeficitDetected`) it is `corporate_id`. Consumers of events from the Corporate Context and Authentication are idempotent by `event_id` (`processed_events` table). The corporate projection only accepts events with a newer version than the stored one, so out-of-order events do not overwrite the latest status.
+Follows §9 of the Platform Conventions (`kingler/pkg/platform/outbox` and `inbox`). The Kafka record key is `identity_id`; for corporate-level events (`CorporateIdentitiesSuspended`, `AdminDeficitDetected`) it is `corporate_id`. Consumers of events from the Corporate Context and Authentication are idempotent by `event_id` (`processed_events` table). The corporate projection only accepts events with a newer version than the stored one, so out-of-order events do not overwrite the latest status.
 
 ## 10.5 API Transport
 
-Transport selection follows §10.5.1 of the Authentication PRD:
+Transport, contract, and port rules follow §4 of the Platform Conventions:
 
 | Need | Transport | Caller |
 |---|---|---|
@@ -937,15 +937,15 @@ Transport selection follows §10.5.1 of the Authentication PRD:
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `CheckPermission`, `HasProduct`, `SendSecureMessage` | Outbound gRPC | Identity as client |
 
-- The REST port only accepts the SPIFFE IDs of the public and internal API Gateways; the gRPC port only accepts the SPIFFE IDs of Authentication, Notification, and Fraud/Risk. Per-RPC allowlist: `ResolveIdentity`/`ResolveClient` only Authentication; `SuspendIdentity` only Fraud/Risk.
-- The REST caller's identity comes from the access token already verified by the API Gateway (the JWT verifier in Phase 1, §16.3 of the Authentication PRD). The gateway forwards verified claims; Identity rejects requests that do not carry them.
-- Error handling, code parity, and observability follow §10.5.4 of the Authentication PRD.
+- The REST port only accepts the SPIFFE IDs of the public and internal API Gateways; the gRPC port only accepts the SPIFFE IDs of Authentication, Notification, and Fraud/Risk. Per-RPC allowlist: `ResolveIdentity`/`ResolveClient` only Authentication; `SuspendIdentity` only Fraud/Risk. Caller authorization follows §5 of the Platform Conventions: the REST port is layered (mesh and application), the gRPC port uses the Istio `AuthorizationPolicy` per RPC alone.
+- The REST caller's identity comes from the `X-Authenticated-User` header forwarded by the API Gateway (§6 of the Platform Conventions); Identity rejects requests without a valid header.
+- Error handling, code parity, and observability follow §8 of the Platform Conventions.
 
 ---
 
 # 11. REST API Design
 
-Conventions follow §11 of the Authentication PRD: JSON, HTTPS, `/api/v1/identity` prefix, success envelope (`code`/`code_client` `"00"`, payload in `data`), RFC 7807 errors without `status`, HTTP 200 for all business errors, all scalar fields as strings, response code catalog `rc_feature`/`rc_general` through `kingler/pkg/errcatalog`. All endpoints require an access token; the caller's corporate and identity are taken from token claims.
+The response contract follows §7 of the Platform Conventions, with the `/api/v1/identity` prefix. All endpoints require an access token; the caller's corporate and identity are taken from `X-Authenticated-User` (§6 of the Platform Conventions).
 
 ## Identity Error Code Catalog
 
@@ -976,7 +976,7 @@ Conventions follow §11 of the Authentication PRD: JSON, HTTPS, `/api/v1/identit
 | `ERR-CONTACT-003` | Resend limit reached or too soon |
 | `ERR-CONTACT-004` | No pending contact verification |
 
-Request validation errors use the same `ERR-REQUEST-*` family as the Authentication PRD.
+Request validation errors use the common `ERR-REQUEST-*` family (§7.5 of the Platform Conventions).
 
 ## 11.1 Corporate Identity API (Corporate Admins)
 
@@ -1264,7 +1264,7 @@ CREATE TABLE username_tombstones (
 ```
 
 ### outbox and processed_events
-Same as §12.2 of the Authentication PRD (`outbox`) and the `kingler` inbox table (`processed_events`).
+Follows §9.1 of the Platform Conventions (`outbox`) and the `kingler` inbox table (`processed_events`).
 
 ## 12.3 Entity-Relationship Summary
 
@@ -1283,7 +1283,7 @@ corporate_projection (1) ──── (N) change_requests
 
 # 13. Domain Events
 
-The envelope is the same as §13 of the Authentication PRD, with `event_type` prefixed `identity.` and `source_service` `identity-module`. Payloads never carry full personal data values: email and mobile are written masked (`b***@acme.co.id`, `+62812****7890`), and the ID number is never included.
+The envelope follows §9.5 of the Platform Conventions, with `event_type` prefixed `identity.` and `source_service` `identity-module`. Payloads never carry full personal data values: email and mobile are written masked (`b***@acme.co.id`, `+62812****7890`), and the ID number is never included.
 
 ## 13.1 ChangeRequestSubmitted
 **Business Meaning:** A maker proposed an identity change; the change has not taken effect.
@@ -1800,7 +1800,7 @@ sequenceDiagram
 
 ## 16.3 Caller Authentication and Authorization
 
-- **REST:** only from the public/internal API Gateways (SPIFFE allowlist). The caller's identity comes from the access token claims verified by the gateway (`sub`, `corporate_id`, `aud`, `aal`). `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
+- **REST:** only from the public/internal API Gateways (SPIFFE allowlist). The caller's identity comes from the `X-Authenticated-User` header (§6 of the Platform Conventions): `identity_id`, `corporate_id`, `aud`, `aal`. `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
 - **gRPC:** per-RPC SPIFFE allowlist (§10.5). `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication.
 - **Action authorization:** `CheckPermission` with Authorization to submit, sign, reject, and reveal ID numbers. Fail secure when Authorization is unavailable.
 - **Caller status:** a caller whose identity is no longer ACTIVE is rejected even if their token is still valid, because Identity checks the caller's status in its own database on every write action.

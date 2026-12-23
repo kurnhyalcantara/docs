@@ -5,7 +5,7 @@
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-21
-**Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `adr/0001-rest-chi-grpc-internal.md`
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `adr/0001-rest-chi-grpc-internal.md`
 
 ---
 
@@ -876,7 +876,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 # 10. Arsitektur
 
 ## 10.1 Gaya Arsitektur
-Sama dengan Modul Autentikasi (§10.1 PRD Autentikasi): Hexagonal Architecture (Ports and Adapters) + Clean Architecture, microservice yang dapat di-deploy secara independen, dengan lapisan `domain`, `usecase`, `repository`, `validator`, dan `delivery`.
+Mengikuti §2 Konvensi Platform: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, microservice yang dapat di-deploy secara independen, dengan lapisan `domain`, `usecase`, `repository`, dan `delivery` (termasuk `delivery/validator`).
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -905,7 +905,7 @@ Sama dengan Modul Autentikasi (§10.1 PRD Autentikasi): Hexagonal Architecture (
 
 ## 10.2 Tumpukan Teknologi
 
-Mengikuti §10.2 PRD Autentikasi dan ADR-0001: Go, `go-chi/chi` v5 untuk REST (ditulis manual, tanpa code generator), `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Tambahan khusus Identity:
+Mengikuti §3 Konvensi Platform: Go, `go-chi/chi` v5 untuk REST (ditulis manual, tanpa code generator), `grpc-go` untuk RPC internal, kontrak di `probopass` (package `probopass.identity.v1`), pustaka platform `kingler`, PostgreSQL 16, Redis 7, Kafka, Vault, Istio, Kubernetes, OpenTelemetry. Tambahan khusus Identity:
 
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
@@ -923,11 +923,11 @@ Seluruh pod stateless:
 
 ## 10.4 Pola Outbox dan Inbox
 
-Sama dengan §10.4 PRD Autentikasi (`kingler/pkg/platform/outbox` dan `inbox`). Kafka record key diisi `identity_id`; untuk event tingkat korporasi (`CorporateIdentitiesSuspended`, `AdminDeficitDetected`) diisi `corporate_id`. Consumer event dari Corporate Context dan Authentication idempoten berdasarkan `event_id` (tabel `processed_events`). Proyeksi korporasi hanya menerima event dengan versi lebih baru dari yang tersimpan, agar event yang datang tidak berurutan tidak menimpa status terbaru.
+Mengikuti §9 Konvensi Platform (`kingler/pkg/platform/outbox` dan `inbox`). Kafka record key diisi `identity_id`; untuk event tingkat korporasi (`CorporateIdentitiesSuspended`, `AdminDeficitDetected`) diisi `corporate_id`. Consumer event dari Corporate Context dan Authentication idempoten berdasarkan `event_id` (tabel `processed_events`). Proyeksi korporasi hanya menerima event dengan versi lebih baru dari yang tersimpan, agar event yang datang tidak berurutan tidak menimpa status terbaru.
 
 ## 10.5 Transport API
 
-Aturan pemilihan transport mengikuti §10.5.1 PRD Autentikasi:
+Aturan transport, kontrak, dan port mengikuti §4 Konvensi Platform:
 
 | Kebutuhan | Transport | Pemanggil |
 |---|---|---|
@@ -937,15 +937,15 @@ Aturan pemilihan transport mengikuti §10.5.1 PRD Autentikasi:
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `CheckPermission`, `HasProduct`, `SendSecureMessage` | gRPC keluar | Identity sebagai klien |
 
-- Port REST hanya menerima SPIFFE ID API Gateway publik dan internal; port gRPC hanya menerima SPIFFE ID Authentication, Notification, dan Fraud/Risk. Allowlist per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `SuspendIdentity` hanya Fraud/Risk.
-- Identitas pemanggil REST berasal dari access token yang sudah diverifikasi API Gateway (verifier JWT pada Fase 1, §16.3 PRD Autentikasi). Gateway meneruskan klaim terverifikasi; Identity menolak request yang tidak membawa klaim tersebut.
-- Penanganan galat, paritas kode, dan observabilitas mengikuti §10.5.4 PRD Autentikasi.
+- Port REST hanya menerima SPIFFE ID API Gateway publik dan internal; port gRPC hanya menerima SPIFFE ID Authentication, Notification, dan Fraud/Risk. Allowlist per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `SuspendIdentity` hanya Fraud/Risk. Otorisasi pemanggil mengikuti §5 Konvensi Platform: port REST dua lapis (mesh dan aplikasi), port gRPC cukup `AuthorizationPolicy` Istio per RPC.
+- Identitas pemanggil REST berasal dari header `X-Authenticated-User` yang diteruskan API Gateway (§6 Konvensi Platform); Identity menolak request tanpa header yang sah.
+- Penanganan galat, paritas kode, dan observabilitas mengikuti §8 Konvensi Platform.
 
 ---
 
 # 11. Desain REST API
 
-Konvensi mengikuti §11 PRD Autentikasi: JSON, HTTPS, prefiks `/api/v1/identity`, envelope sukses (`code`/`code_client` `"00"`, payload di `data`), galat RFC 7807 tanpa `status`, HTTP 200 untuk seluruh galat bisnis, seluruh field skalar bertipe string, katalog kode respons `rc_feature`/`rc_general` lewat `kingler/pkg/errcatalog`. Semua endpoint mensyaratkan access token; korporasi dan identitas pemanggil diambil dari klaim token.
+Kontrak respons mengikuti §7 Konvensi Platform, dengan prefiks `/api/v1/identity`. Semua endpoint mensyaratkan access token; korporasi dan identitas pemanggil diambil dari `X-Authenticated-User` (§6 Konvensi Platform).
 
 ## Katalog Kode Galat Identity
 
@@ -976,7 +976,7 @@ Konvensi mengikuti §11 PRD Autentikasi: JSON, HTTPS, prefiks `/api/v1/identity`
 | `ERR-CONTACT-003` | Batas pengiriman ulang tercapai atau terlalu cepat |
 | `ERR-CONTACT-004` | Tidak ada verifikasi kontak yang tertunda |
 
-Galat validasi request memakai keluarga `ERR-REQUEST-*` yang sama dengan PRD Autentikasi.
+Galat validasi request memakai keluarga umum `ERR-REQUEST-*` (§7.5 Konvensi Platform).
 
 ## 11.1 API Identitas Korporasi (Admin Korporasi)
 
@@ -1264,7 +1264,7 @@ CREATE TABLE username_tombstones (
 ```
 
 ### outbox dan processed_events
-Sama dengan §12.2 PRD Autentikasi (`outbox`) dan tabel inbox `kingler` (`processed_events`).
+Mengikuti §9.1 Konvensi Platform (`outbox`) dan tabel inbox `kingler` (`processed_events`).
 
 ## 12.3 Ringkasan Entity-Relationship
 
@@ -1283,7 +1283,7 @@ corporate_projection (1) ──── (N) change_requests
 
 # 13. Domain Event
 
-Envelope sama dengan §13 PRD Autentikasi, dengan `event_type` berprefiks `identity.` dan `source_service` `identity-module`. Payload tidak pernah memuat nilai data pribadi lengkap: email dan ponsel ditulis tersamar (`b***@acme.co.id`, `+62812****7890`), nomor identitas tidak pernah dimuat.
+Envelope mengikuti §9.5 Konvensi Platform, dengan `event_type` berprefiks `identity.` dan `source_service` `identity-module`. Payload tidak pernah memuat nilai data pribadi lengkap: email dan ponsel ditulis tersamar (`b***@acme.co.id`, `+62812****7890`), nomor identitas tidak pernah dimuat.
 
 ## 13.1 ChangeRequestSubmitted
 **Makna Bisnis:** Maker mengusulkan perubahan identitas; perubahan belum berlaku.
@@ -1800,7 +1800,7 @@ sequenceDiagram
 
 ## 16.3 Autentikasi Pemanggil dan Otorisasi
 
-- **REST:** hanya dari API Gateway publik/internal (SPIFFE allowlist). Identitas pemanggil dari klaim access token terverifikasi gateway (`sub`, `corporate_id`, `aud`, `aal`). Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
+- **REST:** hanya dari API Gateway publik/internal (SPIFFE allowlist). Identitas pemanggil dari header `X-Authenticated-User` (§6 Konvensi Platform): `identity_id`, `corporate_id`, `aud`, `aal`. Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
 - **gRPC:** allowlist SPIFFE per RPC (§10.5). `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication.
 - **Otorisasi aksi:** `CheckPermission` ke Authorization untuk ajukan, tanda tangan, tolak, dan tampilkan nomor identitas. Fail secure bila Authorization tidak tersedia.
 - **Status pemanggil:** pemanggil yang identitasnya tidak lagi ACTIVE ditolak walau tokennya masih berlaku, karena Identity memeriksa status pemanggil di basis datanya sendiri pada setiap aksi tulis.

@@ -5,6 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-06-30
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD), `adr/0001-rest-chi-grpc-internal.md`
 
 ---
 
@@ -855,7 +856,7 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 # 10. Architecture
 
 ## 10.1 Architectural Style
-Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Independently deployable microservice. Code is grouped by responsibility, not by feature: `domain`, `usecase`, `repository` (ports and outbound adapters), `validator`, and `delivery` (the inbound side; gRPC and REST).
+Follows §2 of the Platform Conventions: Hexagonal Architecture + Clean Architecture, with `domain`, `usecase`, `repository`, and `delivery` layers. Service name: `auth-service`.
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
@@ -891,22 +892,13 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Independently 
 
 ## 10.2 Technology Stack
 
-| Layer | Technology | Rationale |
-|---|---|---|
-| Runtime | Go 1.26+ | Performance, low memory footprint, single static binary deployment |
-| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (see ADR-0001) |
-| API Protocol (primary) | REST/JSON over HTTPS | All unary (request–response) interactions; easiest to consume for BFFs, mobile apps, and the API gateway |
-| API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §10.5 |
-| Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection for the `.proto` contracts |
-| Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts: `.proto` for gRPC with the generated Go stubs |
-| Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
-| Database | PostgreSQL 16 | ACID compliance, strong encryption extensions |
-| Cache / Session | Redis 7 (Cluster) | Low-latency token validation and revocation list |
-| Message Broker | Apache Kafka | Durable, ordered domain event delivery |
-| Secret Management | HashiCorp Vault | HSM integration, secret rotation, dynamic credentials |
-| Service Mesh | Istio | mTLS, traffic management, observability |
-| Container | Docker + Kubernetes | Cloud-native deployment, horizontal scaling |
-| Observability | OpenTelemetry + Grafana Stack | Distributed tracing, metrics, log aggregation |
+Follows §3 of the Platform Conventions. Authentication-specific usage:
+
+| Layer | Usage |
+|---|---|
+| Redis 7 (Cluster) | Hot session cache, token revocation list, and rate limit counters (§10.3) |
+| HashiCorp Vault | Access Token signing keys (FR-TOKEN-002; HSM and Transit in Phase 2) |
+| gRPC contract | Package `probopass.auth.v1` in `probopass` |
 
 ## 10.3 Statelessness Design
 
@@ -917,68 +909,22 @@ All pods are stateless. State is externalized:
 - **Signing keys** → Vault (fetched at startup, cached in memory)
 - **Rate limit counters** → Redis
 
-## 10.4 Outbox Pattern for Reliable Event Publishing
+## 10.4 Outbox and Inbox Pattern
 
-1. Domain events written to `outbox` table in the same database transaction as aggregate state change
-2. Background relay process reads outbox and publishes to Kafka
-3. Once Kafka acknowledges the whole batch, `sent_at` is set on those rows
-
-This guarantees at-least-once delivery without distributed transactions. Because the same event may be delivered more than once, consumers must be idempotent, for example by ignoring an `event_id` that has already been processed. This is implemented with `kingler/pkg/platform/outbox` (writing the event in the same transaction, and the relay to Kafka) and `kingler/pkg/platform/inbox` (a `processed_events` table that de-duplicates consumers by `event_id`).
-
-Relay behavior follows `kingler`:
-
-- Only one relay is active per database (leader election through a PostgreSQL advisory lock); other replicas stand by.
-- Events are published in batches, ordered by `id`. The Kafka record key is set to `identity_id` to preserve per-identity ordering; when `identity_id` is null, the key is left empty.
-- If publishing fails, the whole batch stays unsent and is retried with backoff. There is no dead letter, so an event that keeps failing blocks the events after it. An alert is mandatory on the `outbox.oldest_unsent_age` metric; failures are also logged and counted in `outbox.publish_errors`.
-- Sent rows are deleted after 72 hours. The outbox table is not an audit archive; audit retention lives in the Kafka topic.
+Follows §9 of the Platform Conventions (`kingler/pkg/platform/outbox` and `inbox`). The Kafka record key is set to `identity_id` to keep per-identity event ordering; when `identity_id` is null (e.g. `LoginFailed` when identifier resolution fails), the key is left empty.
 
 ## 10.5 API Transport Strategy: REST by Default, gRPC for Service-to-Service and Streaming
 
-The Authentication Module **no longer follows a gRPC-first approach**. Transport is chosen by the communication pattern required, not by technology preference.
+Transport, contract, and port rules follow §4 of the Platform Conventions. This section holds only what is specific to the Authentication Module.
 
-### 10.5.1 Transport Selection Rules
+### 10.5.1 Transport Usage
 
-| Communication Pattern | Transport | Notes |
-|---|---|---|
-| Unary — called by a BFF, the mobile app, or through the API Gateway | **REST/JSON** | Default for every capability. All endpoints in §11 fall into this category. BFFs reach only the REST port and **must not** use unary gRPC. |
-| Unary — communication between backend services (service-to-service) | **gRPC** | Only for callers that are other backend services inside the mesh (e.g. Fraud Context, Corporate Context, other domain services), not BFFs. Service-to-service REST is **not allowed** and is rejected on the REST port (§10.5.4). |
-| Server streaming (one request → many responses) | gRPC | The server pushes a series of messages to the client over a single stream. |
-| Client streaming (many requests → one response) | gRPC | The client sends a series of messages; the server replies with one summary. |
-| Bidirectional streaming (many ↔ many) | gRPC | Both sides send messages independently over a single stream. |
+- Every endpoint in §11 is REST, under `/api/v1/auth`.
+- gRPC is only for service-to-service internal RPCs (`probopass.auth.v1.InternalAuthService`) and the streaming `service`s, kept separate from each other. Candidates are in §10.5.3.
 
-**Decision rules:**
-1. A need consumed by the Corporate Portal BFF, the Bank Administration Portal BFF, the mobile app, or traffic from the API Gateway that can be met with one request and one response **must** be exposed as REST.
-2. A unary need consumed **only** by other backend services **must** be exposed as unary gRPC. If the same capability is also needed by a BFF, it is still exposed via REST for the BFF; both are served by the same use case.
-3. gRPC streaming is used when a need inherently requires one of the three streaming patterns above, regardless of the consumer (as long as it is inside the mesh). Short-interval REST polling that loads the system is a signal that the need should move to server streaming.
+### 10.5.2 gRPC Server
 
-### 10.5.2 REST and gRPC Delivery
-
-REST and gRPC are two separate inbound adapters in the `delivery` layer that call the same use cases (see ADR-0001). REST is implemented with `chi`; its contract is the endpoint specification in §11. REST uses neither a code generator nor a separate contract file: handlers, request/response DTOs, and route registration are handwritten in the service, following §11. gRPC carries only `InternalAuthService` and the streaming `service`s; its contract is `.proto` in `probopass`. Public RPCs are not defined in `.proto`, and there are no `google.api.http` annotations. A capability genuinely needed on both transports (§10.5.1 rule 2) is defined in both contracts and served by the same use case. gRPC contracts are not kept in the service repository: `.proto` and the generated gRPC stubs live in `probopass`.
-
-```
-auth-service/
-├── cmd/server/                # entrypoint (serve, migrate)
-├── container/                 # composition root: manual wiring
-└── internal/
-    ├── domain/                # entities, invariants, domain errors (pure)
-    ├── usecase/               # use cases — shared by both transports
-    ├── repository/            # ports + outbound adapters (PostgreSQL, Redis, Kafka, Vault, Identity client, response code catalog)
-    ├── validator/             # input validation → business-coded errors
-    └── delivery/
-        ├── http/              # chi router, HTTP middleware, REST handlers (handwritten)
-        ├── grpc/              # InternalAuthService + streaming services
-        ├── dto/               # input structures + validation rules
-        └── mapper/            # REST DTO ↔ use case, Protobuf ↔ use case
-```
-
-Delivery rules:
-1. **Thin delivery** — `delivery/http` and `delivery/grpc` only map requests to use case input (through `validator` and `mapper`) and the result back to the response. No business logic in delivery.
-2. **Versioned contract** — REST is versioned in the path (`/api/v1/...`); incompatible changes ship under `/api/v2`. Protobuf packages are named `probopass.auth.v1`; incompatible changes ship in a new versioned package (`probopass.auth.v2`). CI runs `buf lint` and `buf breaking` for `.proto`. REST has no automated breaking-change detection: changes to §11 are reviewed as document changes, and incompatible changes must ship under a new path version.
-3. **Separate unary and streaming services** — service-to-service unary RPCs live in their own Protobuf `service` (e.g. `probopass.auth.v1.InternalAuthService`), separate from the streaming `service`. This separation makes per-caller-group authorization easier to enforce (see §10.5.4).
-4. **Consumers separated per port, both ways** — the REST port serves only edge consumers: the Corporate Portal BFF, the Bank Administration Portal BFF, the API Gateway (including token introspection), and the internal API Gateway (authenticated Bank Administration Portal calls). The unary gRPC port serves only allowlisted backend services. BFF SPIFFE IDs are rejected on the unary gRPC port, and backend-service SPIFFE IDs are rejected on the REST port (see §10.5.4). Both are enforced by a per-port Istio `AuthorizationPolicy` and re-checked in the application (defense in depth).
-5. **Separate ports, optional gRPC server** — the REST port and the gRPC port are separate so access policy can be set per port. REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
-6. **Code generation for gRPC only** — gRPC stubs (Go) are published through the `probopass` module, so services do not regenerate them. REST uses no code generator, and `probopass` publishes no Go code for REST, neither server types nor a client (service-to-service REST is not allowed). Handler conformance to §11 (paths, methods, request/response fields, HTTP status, and response codes) is enforced by handler tests in the service's CI.
-7. **Uniform response contract** — REST responses are rendered by the `kingler` HTTP renderer: the success envelope (`code` and `code_client` set to `"00"`, `title` and `detail` from the response code catalog, the payload under `data`, `{}` when there is none) and RFC 7807 documents for errors. gRPC messages carry only the payload; gRPC errors carry the business code in `ErrorInfo`. All scalar fields in the contract are of type `string` (see §11).
+The gRPC server does not run until the first RPC in §10.5.3 ships (§4.3 of the Platform Conventions). Until then, the Authentication Module opens only the REST port.
 
 ### 10.5.3 Candidate gRPC RPCs (Illustrative)
 
@@ -995,14 +941,12 @@ The list below is **not a scope commitment** for this release; it only illustrat
 
 ### 10.5.4 Transport Security and Error Handling
 
-- **Mesh-internal only** — gRPC endpoints are not exposed to the internet or the mobile app. Caller identity is proven via Istio mTLS peer identity (SPIFFE ID) and enforced by `AuthorizationPolicy`, the same as the BFF login endpoints in §11.1.
-- **Authorization per caller group** — the service-to-service unary `service` only allows backend-service SPIFFE IDs on the allowlist; BFF SPIFFE IDs are rejected. The streaming `service` allows only the consumers listed in §10.5.3 for each RPC; BFFs do not consume `WatchSessionRevocations` or `WatchMfaChallenge`.
-- **Rejecting service-to-service REST** — service-to-service REST is not allowed and is rejected in layers: (1) the Istio `AuthorizationPolicy` on the REST port allows only the SPIFFE IDs of the Corporate Portal BFF, the Bank Administration Portal BFF, the API Gateway, and the internal API Gateway (default deny; other callers get HTTP 403 from Envoy); (2) the `kingler` HTTP middleware reads the caller's SPIFFE ID from the `X-Forwarded-Client-Cert` header (the sidecar is configured with `forwardClientCertDetails: SANITIZE_SET`) and rejects callers outside the allowlist, including when the header is missing, with HTTP 403 and `ERR-ACCESS-001`; (3) rejections are recorded in metrics and logs with the caller's SPIFFE ID, and alerted on; (4) no service-to-service REST client is provided, so backend-service needs are directed to `InternalAuthService`. The allowlist lives in one configuration that generates the `AuthorizationPolicy` and is read by the middleware, so the two cannot drift.
-- **Error code parity** — use cases return business-coded errors (`code`, `code_client`, and extra data). The `AppError` interceptor maps them to standard gRPC status codes (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, etc.) and carries `code`, `code_client`, and the extra data in `google.rpc.ErrorInfo` (`reason` and `metadata`). Human-readable text (`title`, `detail`) is not sent over gRPC: at the REST edge both are resolved from the response code catalog by `code` (see §11 Response Code Catalog). On REST, the extra data is rendered inside the `data` object. On the caller side of service-to-service calls, outbound gRPC connections install the `ClientAppError` interceptor (`kingler`), so upstream errors arrive as the same `apperror`: business errors keep their `code`, `code_client`, and extra data, while transport failures and upstream system errors become `ERR-SYSTEM-001`. The calling adapter decides explicitly whether to forward the upstream code to its own clients or map it to a code of its own; catalog lookups are always scoped to the caller's RPC. Success carries no response code over gRPC: `err == nil` means success. On REST, `trace_id` comes from the active OpenTelemetry trace (or the `X-Request-Id` header); gRPC callers get trace context through standard OpenTelemetry propagation. The full error catalog has not been written yet (§11).
-- **Stream management** — every stream must have a lifetime limit (max connection age), keepalive, and a limit on concurrent streams per caller, so long-lived streams neither block rolling deployments nor exhaust pod resources.
-- **Observability** — OpenTelemetry gRPC interceptors and HTTP middleware are installed for all RPCs and endpoints; per-stream metrics (duration, message count, close reason) are recorded separately from REST metrics.
+Caller authorization follows §5 of the Platform Conventions; gRPC error handling, stream management, and observability follow §8 of the Platform Conventions.
 
-**REST port allowlist** (the single source described above):
+- **REST port** — the allowlist below. The per-endpoint policies in §11.1 (e.g. `/auth/login` only from the Corporate Portal BFF, `/auth/admin/login` only from the Bank Administration Portal BFF) apply on top of it.
+- **gRPC port** — each RPC allows only the consumers listed for it in §10.5.3. Its policy ships with that RPC.
+
+**REST port allowlist** (`server.rest_callers`):
 
 ```yaml
 server:
@@ -1013,60 +957,17 @@ server:
     # public API Gateway (Kong): add its SPIFFE ID at deployment
 ```
 
-The per-endpoint policies in §11.1 apply on top of this list.
-
 ---
 
 # 11. REST API Design
 
-REST is the primary transport for all unary operations of this module and the only unary transport BFFs may use (see §10.5); gRPC contracts exist only for service-to-service unary between backend services and for streaming needs. All APIs: JSON, versioned under `/api/v1/auth`, HTTPS required. Errors conform to RFC 7807, minus the `status` field. HTTP transport status is 200 for all business-logic errors (invalid credentials, account not found, locked account, bad request body, etc.); only `ERR-SESSION-002`/`ERR-TOKEN-004` (verified via API gateway token introspection), `ERR-ACCESS-001` (403, caller outside the REST port allowlist, §10.5.4), the 429 rate-limit family, and 5xx system errors keep their real HTTP status. Every response body — success or error — carries top-level `code`, `code_client`, `title`, and `detail` fields; on success `code` and `code_client` are `"00"` and the payload is inside the `data` object (see Standard Success Response). Every success response uses HTTP 200; there are no 204 No Content responses. An error without a business code (an unexpected failure) is returned with `code` `ERR-SYSTEM-001` and its real HTTP status. All scalar fields in requests and responses are strings: numbers and booleans are written as strings (e.g. `"expires_in": "900"`); arrays and objects stay, with string elements. The full error and `code_client` catalogs have not been written yet; until then, the applicable codes are those listed for each endpoint in this section.
+The response contract (success envelope, RFC 7807 errors, HTTP status, string fields, and response code catalog) follows §7 of the Platform Conventions. All APIs are versioned under `/api/v1/auth`.
 
-## Standard Error Response
+- **HTTP status exceptions specific to this module:** `ERR-SESSION-002` and `ERR-TOKEN-004` (verified via API gateway token introspection) keep their real HTTP status, in addition to the general exceptions in §7.1 of the Platform Conventions.
+- **Extra error data:** e.g. `lockout_type` is rendered inside the `data` object.
+- **Catalog:** the full error and `code_client` catalogs have not been written yet; until then, the applicable codes are those listed for each endpoint in this section.
 
-Example for a business error (HTTP 200 — invalid credentials):
-
-```json
-{
-  "type": "https://auth.bank.com/errors/ERR-LOGIN-001",
-  "title": "Invalid Credentials",
-  "detail": "The provided credentials are incorrect.",
-  "instance": "/api/v1/auth/login",
-  "code": "ERR-LOGIN-001",
-  "code_client": "02",
-  "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890"
-}
-```
-
-`type` is the base URL plus `code` (`about:blank` when no base URL is configured); `title` and `detail` come from the catalog below; `instance` is the request path; `trace_id` comes from the active OpenTelemetry trace or the `X-Request-Id` header and is omitted when neither exists; the RFC 7807 `status` member is not included. Extra error data (e.g. `lockout_type`) is rendered inside the `data` object; `data` is omitted when the error carries no extra data.
-
-## Standard Success Response
-
-```json
-{
-  "code": "00",
-  "code_client": "00",
-  "title": "Success",
-  "detail": "The request was processed successfully.",
-  "data": {}
-}
-```
-
-`code` and `code_client` are always `"00"`. `title` and `detail` are resolved from the catalog below with `rc` `00`: the feature's `rc_feature` row when one exists, otherwise the general `00` row in `rc_general`. `data` holds the endpoint's payload; for endpoints without a payload (e.g. logout, password change, sending an OTP) `data` is sent as an empty object `{}`. `type`, `instance`, and `trace_id` are not included in success responses.
-
-## Response Code Catalog
-
-`title` and `detail` are not written in code: both are resolved from the service's own database tables through `kingler/pkg/errcatalog`, which takes an already-connected `database/sql` handle. Table names follow the same convention in every service and feature:
-
-| Order | Table | Key | Columns |
-|---|---|---|---|
-| 1 | `rc_feature` | `rc` and `type` (the feature, e.g. the gRPC method name) | `rc`, `type`, `title`, `description` |
-| 2 | `rc_general` | `rc` | `rc`, `title`, `description` |
-| 3 | – | – | A default message naming the code, so a response can always be built |
-
-- `rc` is the business code (e.g. `ERR-LOGIN-001`) or the success code `00`. Resolution tries `rc_feature` first and falls back to `rc_general`.
-- Results (including "not found") are cached in memory for 10 minutes (configurable). A failing query is logged, treated as "not found" for that step, and not cached.
-- `00` and `ERR-SYSTEM-001` rows must exist in `rc_general`.
-- A code masked toward the client is still logged with its original code.
+---
 
 ## 11.1 Login APIs
 
@@ -1630,20 +1531,7 @@ CREATE INDEX idx_reset_tokens_expires ON password_reset_tokens(expires_at) WHERE
 
 ### outbox
 
-```sql
-CREATE TABLE outbox (
-    id         BIGSERIAL   PRIMARY KEY,
-    event_id   UUID        NOT NULL UNIQUE,
-    topic      TEXT        NOT NULL,
-    key        TEXT        NOT NULL DEFAULT '',  -- identity_id; Kafka record key (per-identity ordering)
-    payload    BYTEA       NOT NULL,             -- event envelope (JSON), see §13
-    headers    JSONB       NOT NULL DEFAULT '{}',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    sent_at    TIMESTAMPTZ
-);
-CREATE INDEX outbox_unsent_idx ON outbox (id) WHERE sent_at IS NULL;
-CREATE INDEX outbox_sent_at_idx ON outbox (sent_at) WHERE sent_at IS NOT NULL;
-```
+The schema follows §9.1 of the Platform Conventions. The `key` column is set to `identity_id` (§10.4). The `processed_events` inbox table follows `kingler`.
 
 ## 12.3 Entity-Relationship Summary
 
@@ -1663,21 +1551,7 @@ authentication_sessions (1) ─ (N) login_attempts
 
 # 13. Domain Events
 
-All events are published to Kafka with the following envelope. The envelope is stored whole as the `payload` of the `outbox` table; `event_id` is a UUID with the same value as the `event_id` column and the `event_id` Kafka header that consumers use for de-duplication:
-
-```json
-{
-  "event_id": "3f2b8c1e-9a4d-4e6b-b7c2-5d1f0a9e8c34",
-  "event_type": "auth.LoginSucceeded",
-  "event_version": "1.0",
-  "occurred_at": "2026-06-30T09:00:00.000Z",
-  "aggregate_type": "AuthenticationSession",
-  "aggregate_id": "sess_01H9XZ...",
-  "correlation_id": "corr_abc123...",
-  "source_service": "authentication-module",
-  "payload": { ... }
-}
-```
+The envelope follows §9.5 of the Platform Conventions, with `event_type` prefixed `auth.` and `source_service` set to `authentication-module`.
 
 ## 13.1 LoginSucceeded
 
@@ -2599,31 +2473,7 @@ Phase 1: static rules. Phase 2: ML-based risk scoring from Fraud Context.
 
 ## 16.13 User Context from the API Gateway (`X-Authenticated-User`)
 
-The API Gateway (Kong) validates the Access Token on every request (FR-TOKEN-002, the `jti` revocation list in FR-TOKEN-005, or introspection in FR-TOKEN-006), then forwards its claims to the services behind it in a single `X-Authenticated-User` header containing JSON. This header is the source of user identity for domain services: services do not verify JWTs themselves (§16.3) and do not call Authentication to fetch session context.
-
-```
-X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aal":"AAL2","amr":["pwd","otp","mfa"],"scope":"read:payments write:payments"}
-```
-
-| Field | Source claim | Notes |
-|---|---|---|
-| `identity_id` | `sub` | Required. The authenticated principal (user or API client) |
-| `corporate_id` | `corporate_id` | Empty for the bank realm |
-| `session_id` | `session_id` | Empty for client credentials tokens (FR-TOKEN-008) |
-| `device_id` | `device_id` | Empty when the token is not bound to a device |
-| `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
-| `amr` | `amr` | String array, RFC 8176 values (FR-TOKEN-001) |
-| `scope` | `scope` | Space-separated |
-
-All values are strings (except `amr`, a string array), following the §11 contract convention. Empty fields are set to `""`, not omitted.
-
-Rules:
-1. **Client-supplied header is dropped.** Kong removes any `X-Authenticated-User` sent by the client before adding its own. A request to an endpoint that requires a token, but whose token is invalid, is rejected at Kong and not forwarded.
-2. **Trusted only from the API Gateway.** The header is not signed, so a service trusts it only when its direct caller is the API Gateway, proven by SPIFFE ID with a per-port allowlist as in §10.5.4. In `kingler`, the `httpapi.AuthenticatedUser` middleware runs after `CallerAllowlist`.
-3. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
-4. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it only from backend services in its gRPC port allowlist. A service must not create or modify user context itself.
-5. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
-6. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list (FR-TOKEN-005); domain services keep no session context cache.
+The `X-Authenticated-User` header contract (fields, trust rules, and propagation between services) follows §6 of the Platform Conventions. Its contents come from this module's Access Token claims (FR-TOKEN-001), including `amr`.
 
 ## 16.14 Security Decision Summary
 
