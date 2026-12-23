@@ -81,7 +81,7 @@ Seluruh container service bersifat stateless, sehingga dapat dijalankan lebih da
 | Message Broker | Apache Kafka | Pengiriman domain event yang durabel dan terurut |
 | Manajemen Rahasia | HashiCorp Vault | Integrasi HSM, rotasi rahasia, kredensial dinamis |
 | API Gateway | Kong Gateway (OSS, mode DB-less dengan konfigurasi deklaratif) | Validasi token, rate limit, routing, dan `X-Authenticated-User` (§6) |
-| Frontend dan BFF | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | Peramban hanya berbicara dengan BFF portalnya; BFF memanggil Kong atau Authentication |
+| Frontend dan BFF | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | Peramban hanya berbicara dengan BFF portalnya; seluruh panggilan BFF ke backend melewati Kong (§5.3) |
 | Kontainer | Docker + Docker Compose | Menjalankan seluruh service dan infrastruktur pendukung di satu mesin (§5.1) |
 | Observabilitas | OpenTelemetry + Grafana Stack | Distributed tracing, metrik, agregasi log |
 
@@ -116,7 +116,7 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 
 1. **Port terpisah** — port REST dan port gRPC dipisah, sehingga konsumen tepi dan service backend memakai pintu yang berbeda (§5.2).
 2. **Server gRPC opsional** — REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
-3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani konsumen tepi (Kong dan BFF); port gRPC hanya melayani service backend yang tercantum per RPC (§5.2).
+3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani Kong; port gRPC hanya melayani service backend yang tercantum per RPC (§5.2).
 
 ## 4.4 Latar Keputusan: REST dengan chi, bukan grpc-gateway
 
@@ -174,17 +174,19 @@ services:
 
 Aturan berikut adalah aturan desain. Di Docker Compose, aturan ini dijaga lewat kontrak dan review kode, bukan oleh jaringan.
 
-- **Port REST** hanya untuk konsumen tepi: Kong, dan BFF untuk modul yang dipanggil BFF secara langsung (mis. login di Authentication).
+- **Port REST** hanya untuk Kong. BFF dan aplikasi mobile memanggil service lewat Kong, tidak langsung.
 - **REST antar service backend tidak diizinkan.** Tidak ada client REST antar service yang disediakan; kebutuhan service backend diarahkan ke `service` gRPC internal.
 - **Port gRPC** hanya untuk service backend yang tercantum per RPC di PRD modul. BFF tidak memakai gRPC.
 
 ## 5.3 Kredensial Client BFF
 
-BFF yang memanggil service secara langsung, tanpa Kong (mis. login dan refresh di Authentication), adalah OAuth confidential client. BFF berjalan di server, sehingga aman menyimpan secret.
+BFF adalah OAuth confidential client: berjalan di server, sehingga aman menyimpan secret. Seluruh panggilan BFF melewati Kong, termasuk login dan refresh token di Authentication.
 
-- BFF mengirim `client_id` dan `client_secret` lewat header `Authorization: Basic`. Secret disimpan di Vault (atau file `.env` yang tidak di-commit) dan dapat dirotasi.
-- Kredensial yang tidak ada atau salah ditolak dengan HTTP 403 dan `ERR-ACCESS-001`.
-- Identitas client yang terverifikasi menentukan realm, klaim `aud`, dan kebijakan sesi (PRD Autentikasi FR-LOGIN-001a). Nilai di body request tidak pernah dipakai untuk menentukannya.
+- **Consumer Kong.** Setiap BFF didaftarkan sebagai consumer Kong (mis. `corporate-portal-bff`, `bank-admin-bff`) dengan kredensial plugin `basic-auth`. Secret diisi lewat environment variable saat konfigurasi deklaratif Kong dimuat, tidak ditulis di file yang di-commit.
+- **Route yang memakai kredensial client.** BFF mengirim `client_id` dan `client_secret` lewat header `Authorization: Basic` hanya ke route yang mengaktifkan plugin `basic-auth` (ditetapkan PRD modul). Plugin memakai `hide_credentials: true`, sehingga header itu tidak diteruskan ke service.
+- **Satu route untuk satu BFF.** Bila route hanya boleh dipanggil BFF tertentu, plugin `acl` membatasinya ke consumer tersebut. Kredensial yang tidak ada atau salah ditolak Kong (HTTP 401), dan consumer di luar `acl` ditolak Kong (HTTP 403), dengan body bawaan Kong. Penolakan ini hanya dialami BFF yang salah konfigurasi, bukan pengguna akhir.
+- **Route bersama dengan client lain.** Bila route yang sama juga dipanggil client tanpa kredensial (mis. aplikasi mobile), `basic-auth` dikonfigurasi dengan consumer `anonymous`, sehingga request tanpa kredensial tetap diteruskan sebagai anonim.
+- **Identitas client diteruskan Kong.** Setelah kredensial diverifikasi, Kong meneruskan `X-Consumer-Username` (dan `X-Anonymous-Consumer: true` untuk anonim). Service membaca header ini hanya di route yang memakai `basic-auth`, karena di route itu Kong selalu menimpa nilai kiriman client. Identitas ini menentukan realm, klaim `aud`, dan kebijakan sesi (PRD Autentikasi FR-LOGIN-001a). Nilai di body request tidak pernah dipakai untuk menentukannya.
 
 # 6. Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
 
@@ -210,11 +212,10 @@ Seluruh nilai bertipe string (kecuali `aud` dan `amr`, array string), sesuai kon
 Ketentuan:
 1. **Header dari client dibuang.** Kong menghapus `X-Authenticated-User` yang dikirim client sebelum menambahkan nilainya sendiri. Request ke endpoint yang mensyaratkan token, tetapi tokennya tidak valid, ditolak di Kong dan tidak diteruskan.
 2. **Dipercaya karena hanya Kong yang menjadi pintu masuk.** Header tidak ditandatangani. Dari luar, satu-satunya jalan ke port REST service adalah Kong, karena service tidak mem-publish port ke host (§5.1). Di dalam network internal, header dipercaya apa adanya; container lain secara teknis dapat mengirim header palsu, dan risiko ini diterima (§5.1). Di `kingler`, header dibaca middleware `httpapi.AuthenticatedUser`.
-3. **Service yang juga dipanggil BFF langsung tidak memakai header ini.** Bila port REST sebuah service juga menerima pemanggil selain API Gateway (mis. Authentication, yang dipanggil BFF untuk login), pemanggil itu dapat mengirim header palsu. Service seperti ini mengabaikan `X-Authenticated-User` dan memverifikasi Access Token di header `Authorization` sendiri.
-4. **Header tidak sah ditolak.** Header yang tidak ada, muncul lebih dari sekali, bukan JSON yang valid, atau `identity_id`-nya kosong membuat request ditolak sebagai tidak terautentikasi (HTTP 401). Service tidak jatuh kembali ke membaca `Authorization`.
-5. **Propagasi antar service.** Bila service A memanggil service B lewat gRPC dalam rangka request pengguna, A meneruskan JSON yang sama tanpa diubah sebagai metadata gRPC `x-authenticated-user`. B memercayainya karena network internal dipercaya (§5.1). Service tidak boleh membuat atau mengubah konteks pengguna sendiri.
-6. **Pemrosesan asinkron.** Consumer Kafka dan job terjadwal tidak memiliki header ini. Konteks pengguna yang dibutuhkan dibawa di payload event.
-7. **Kesegaran.** Isi header mencerminkan token yang divalidasi pada request itu. Token yang dicabut berhenti diteruskan begitu `jti`-nya masuk daftar pencabutan; tidak ada cache konteks sesi di service domain.
+3. **Header tidak sah ditolak.** Header yang tidak ada, muncul lebih dari sekali, bukan JSON yang valid, atau `identity_id`-nya kosong membuat request ditolak sebagai tidak terautentikasi (HTTP 401). Service tidak jatuh kembali ke membaca `Authorization`.
+4. **Propagasi antar service.** Bila service A memanggil service B lewat gRPC dalam rangka request pengguna, A meneruskan JSON yang sama tanpa diubah sebagai metadata gRPC `x-authenticated-user`. B memercayainya karena network internal dipercaya (§5.1). Service tidak boleh membuat atau mengubah konteks pengguna sendiri.
+5. **Pemrosesan asinkron.** Consumer Kafka dan job terjadwal tidak memiliki header ini. Konteks pengguna yang dibutuhkan dibawa di payload event.
+6. **Kesegaran.** Isi header mencerminkan token yang divalidasi pada request itu. Token yang dicabut berhenti diteruskan begitu `jti`-nya masuk daftar pencabutan; tidak ada cache konteks sesi di service domain.
 
 # 7. Kontrak Respons REST
 
@@ -222,7 +223,7 @@ Ketentuan:
 
 - JSON, wajib HTTPS, terversi di path (§4.2).
 - Respons dirender oleh renderer HTTP `kingler`.
-- **Status HTTP:** 200 untuk seluruh respons sukses dan seluruh error bisnis (kredensial tidak valid, data tidak ditemukan, body request tidak valid, dll.). Tidak ada respons 204 No Content. Yang tetap memakai status HTTP asli: `ERR-ACCESS-001` (403, §5.3), keluarga rate limit (429), error sistem (5xx), dan pengecualian lain yang ditetapkan PRD modul.
+- **Status HTTP:** 200 untuk seluruh respons sukses dan seluruh error bisnis (kredensial tidak valid, data tidak ditemukan, body request tidak valid, dll.). Tidak ada respons 204 No Content. Yang tetap memakai status HTTP asli: keluarga rate limit (429), error sistem (5xx), dan pengecualian lain yang ditetapkan PRD modul.
 - Setiap body respons, sukses maupun galat, selalu membawa `code`, `code_client`, `title`, dan `detail` di level atas.
 - **Seluruh field skalar pada request dan response bertipe string**: angka dan boolean ditulis sebagai string (mis. `"expires_in": "900"`); array dan objek tetap, dengan elemen bertipe string.
 - Galat tanpa kode bisnis (kegagalan tak terduga) dikembalikan dengan `code` `ERR-SYSTEM-001` dan status HTTP asli.
@@ -281,7 +282,6 @@ Kode berikut berlaku di semua service dan wajib ada di `rc_general`:
 |---|---|
 | `00` | Sukses |
 | `ERR-SYSTEM-001` | Kegagalan sistem atau tak terduga |
-| `ERR-ACCESS-001` | Pemanggil tidak diizinkan (HTTP 403): kredensial client BFF tidak ada atau salah (§5.3) |
 | `ERR-REQUEST-*` | Galat validasi request (field wajib, format, panjang); nomor kode ditetapkan di katalog bersama |
 
 Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan dicantumkan di PRD modul.

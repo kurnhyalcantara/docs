@@ -81,7 +81,7 @@ All service containers are stateless, so more than one instance can run. State i
 | Message Broker | Apache Kafka | Durable, ordered domain event delivery |
 | Secret Management | HashiCorp Vault | HSM integration, secret rotation, dynamic credentials |
 | API Gateway | Kong Gateway (OSS, DB-less mode with declarative configuration) | Token validation, rate limiting, routing, and `X-Authenticated-User` (§6) |
-| Frontends and BFFs | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | The browser talks only to its portal BFF; the BFF calls Kong or Authentication |
+| Frontends and BFFs | Next.js (Corporate Portal), Laravel (Bank Administration Portal) | The browser talks only to its portal BFF; every BFF call to the backend goes through Kong (§5.3) |
 | Container | Docker + Docker Compose | Runs every service and supporting component on one machine (§5.1) |
 | Observability | OpenTelemetry + Grafana Stack | Distributed tracing, metrics, log aggregation |
 
@@ -116,7 +116,7 @@ Transport is chosen by the communication pattern required, not by technology pre
 
 1. **Separate ports** — the REST port and the gRPC port are separate, so edge consumers and backend services use different doors (§5.2).
 2. **Optional gRPC server** — REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
-3. **Consumers separated per port, both ways** — the REST port serves only edge consumers (Kong and BFFs); the gRPC port serves only the backend services listed per RPC (§5.2).
+3. **Consumers separated per port, both ways** — the REST port serves only Kong; the gRPC port serves only the backend services listed per RPC (§5.2).
 
 ## 4.4 Decision Background: REST with chi, not grpc-gateway
 
@@ -174,17 +174,19 @@ services:
 
 The rules below are design rules. On Docker Compose they are kept through contracts and code review, not by the network.
 
-- **The REST port** is only for edge consumers: Kong, and BFFs for modules that BFFs call directly (e.g. login in Authentication).
+- **The REST port** is only for Kong. BFFs and the mobile app call services through Kong, never directly.
 - **Service-to-service REST is not allowed.** No service-to-service REST client is provided; backend-service needs are directed to the internal gRPC `service`.
 - **The gRPC port** is only for the backend services listed per RPC in the module PRD. BFFs do not use gRPC.
 
 ## 5.3 BFF Client Credentials
 
-A BFF that calls a service directly, without Kong (e.g. login and refresh in Authentication), is an OAuth confidential client. BFFs run on servers, so they can hold a secret safely.
+A BFF is an OAuth confidential client: it runs on a server, so it can hold a secret safely. Every BFF call goes through Kong, including login and token refresh in Authentication.
 
-- The BFF sends `client_id` and `client_secret` in the `Authorization: Basic` header. The secret is kept in Vault (or an uncommitted `.env` file) and can be rotated.
-- Missing or wrong credentials are rejected with HTTP 403 and `ERR-ACCESS-001`.
-- The verified client identity determines the realm, the `aud` claim, and the session policy (Authentication PRD FR-LOGIN-001a). Values in the request body are never used for this.
+- **Kong consumers.** Each BFF is registered as a Kong consumer (e.g. `corporate-portal-bff`, `bank-admin-bff`) with a `basic-auth` plugin credential. The secret is supplied through an environment variable when Kong's declarative configuration is loaded, and is not written in a committed file.
+- **Routes that use client credentials.** The BFF sends `client_id` and `client_secret` in the `Authorization: Basic` header only to routes that enable the `basic-auth` plugin (set by the module PRD). The plugin uses `hide_credentials: true`, so the header is not forwarded to the service.
+- **One route for one BFF.** When a route may only be called by a specific BFF, the `acl` plugin restricts it to that consumer. Missing or wrong credentials are rejected by Kong (HTTP 401), and consumers outside the `acl` are rejected by Kong (HTTP 403), with Kong's default body. Only a misconfigured BFF sees these rejections, never an end user.
+- **Routes shared with other clients.** When the same route is also called by a client without credentials (e.g. the mobile app), `basic-auth` is configured with an `anonymous` consumer, so requests without credentials are still forwarded as anonymous.
+- **Client identity forwarded by Kong.** After verifying the credentials, Kong forwards `X-Consumer-Username` (and `X-Anonymous-Consumer: true` for anonymous requests). Services read this header only on routes that use `basic-auth`, because on those routes Kong always overwrites any value sent by the client. This identity determines the realm, the `aud` claim, and the session policy (Authentication PRD FR-LOGIN-001a). Values in the request body are never used for this.
 
 # 6. User Context from the API Gateway (`X-Authenticated-User`)
 
@@ -210,11 +212,10 @@ All values are strings (except `aud` and `amr`, string arrays), following the §
 Rules:
 1. **Client-supplied header is dropped.** Kong removes any `X-Authenticated-User` sent by the client before adding its own. A request to an endpoint that requires a token, but whose token is invalid, is rejected at Kong and not forwarded.
 2. **Trusted because Kong is the only entry point.** The header is not signed. From outside, the only way to a service's REST port is through Kong, because services do not publish ports to the host (§5.1). Inside the internal network, the header is trusted as is; another container could technically send a forged header, and this risk is accepted (§5.1). In `kingler`, the header is read by the `httpapi.AuthenticatedUser` middleware.
-3. **Services also called directly by BFFs do not use this header.** When a service's REST port also accepts callers other than the API Gateway (e.g. Authentication, which BFFs call for login), those callers could send a forged header. Such a service ignores `X-Authenticated-User` and verifies the Access Token in the `Authorization` header itself.
-4. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
-5. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it because the internal network is trusted (§5.1). A service must not create or modify user context itself.
-6. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
-7. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list; domain services keep no session context cache.
+3. **Invalid headers are rejected.** A header that is missing, repeated, not valid JSON, or has an empty `identity_id` causes the request to be rejected as unauthenticated (HTTP 401). Services do not fall back to reading `Authorization`.
+4. **Propagation between services.** When service A calls service B over gRPC on behalf of a user request, A forwards the same JSON unchanged as the gRPC metadata `x-authenticated-user`. B trusts it because the internal network is trusted (§5.1). A service must not create or modify user context itself.
+5. **Asynchronous processing.** Kafka consumers and scheduled jobs do not have this header. Any user context they need is carried in the event payload.
+6. **Freshness.** The header reflects the token validated on that request. A revoked token stops being forwarded as soon as its `jti` is on the revocation list; domain services keep no session context cache.
 
 # 7. REST Response Contract
 
@@ -222,7 +223,7 @@ Rules:
 
 - JSON, HTTPS mandatory, versioned in the path (§4.2).
 - Responses are rendered by the `kingler` HTTP renderer.
-- **HTTP status:** 200 for every success response and every business error (invalid credentials, not found, invalid request body, etc.). There are no 204 No Content responses. These keep their real HTTP status: `ERR-ACCESS-001` (403, §5.3), the rate-limit family (429), system errors (5xx), and other exceptions set by the module PRD.
+- **HTTP status:** 200 for every success response and every business error (invalid credentials, not found, invalid request body, etc.). There are no 204 No Content responses. These keep their real HTTP status: the rate-limit family (429), system errors (5xx), and other exceptions set by the module PRD.
 - Every response body, success or error, always carries `code`, `code_client`, `title`, and `detail` at the top level.
 - **All scalar fields in requests and responses are strings**: numbers and booleans are written as strings (e.g. `"expires_in": "900"`); arrays and objects stay as they are, with string elements.
 - An error without a business code (unexpected failure) is returned with `code` `ERR-SYSTEM-001` and its real HTTP status.
@@ -281,7 +282,6 @@ These codes apply to every service and must exist in `rc_general`:
 |---|---|
 | `00` | Success |
 | `ERR-SYSTEM-001` | System or unexpected failure |
-| `ERR-ACCESS-001` | Caller not allowed (HTTP 403): missing or wrong BFF client credentials (§5.3) |
 | `ERR-REQUEST-*` | Request validation errors (required fields, format, length); code numbers are set in the shared catalog |
 
 Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) and are listed in the module PRD.

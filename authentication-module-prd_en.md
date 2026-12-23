@@ -473,7 +473,7 @@ An unknown `company_code` must produce a response, status code, and timing profi
 
 **FR-LOGIN-001a: Login Caller Identity**
 Each client has its own login endpoint (§11.1). The client's identity is determined by the endpoint and proof of the caller, never by a value in the request body:
-- `/auth/login` accepts only the Corporate Portal BFF (Next.js), and `/auth/admin/login` accepts only the Bank Administration Portal BFF (Laravel). Both are proven by BFF client credentials: `client_id` and `client_secret` in `Authorization: Basic` (§5.3 of the Platform Conventions). Missing or wrong credentials are rejected with `ERR-ACCESS-001`.
+- `/auth/login` accepts only the Corporate Portal BFF (Next.js), and `/auth/admin/login` accepts only the Bank Administration Portal BFF (Laravel). Both are proven by BFF client credentials verified by Kong (the `basic-auth` and `acl` plugins, §5.3 of the Platform Conventions); the Authentication Service reads the client identity from `X-Consumer-Username`. Requests without valid credentials are already rejected by Kong.
 - `/auth/mobile/login` serves Mobile Approval. Its `client_id` is self-declared and unauthenticated, so its use is limited by BR-013.
 - The identity determined here sets the realm, the `aud` claim, and the session policy (FR-LOGIN-006, FR-SESSION-002).
 
@@ -721,7 +721,7 @@ Opaque, cryptographically random (minimum 32 bytes). Store only SHA-256 hash ser
 
 **FR-TOKEN-004: Refresh Token Rotation**
 On exchange: validate token, validate session, mark old token `USED`, generate new token, issue new Access Token.
-**Client identity:** for the web portals, taken from the BFF's client credentials, the same as at login (FR-LOGIN-001a), not from the request body. Mobile Approval sends `client_id`, subject to BR-013.
+**Client identity:** for the web portals, taken from `X-Consumer-Username`, the same as at login (FR-LOGIN-001a), not from the request body. An anonymous request (`X-Anonymous-Consumer: true`) is Mobile Approval, which sends `client_id`, subject to BR-013.
 **Reuse detection:** If a `USED` token is submitted, revoke entire token family and associated session. Emit `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Token Revocation**
@@ -943,19 +943,19 @@ The list below is **not a scope commitment** for this release; it only illustrat
 
 Caller authorization follows §5 of the Platform Conventions; gRPC error handling, stream management, and observability follow §8 of the Platform Conventions.
 
-- **REST port** — only Kong and the two BFFs (table below). The per-endpoint policies in §11.1 (e.g. `/auth/login` only from the Corporate Portal BFF, `/auth/admin/login` only from the Bank Administration Portal BFF) are enforced through BFF client credentials.
+- **REST port** — only Kong. BFFs and Mobile Approval call every endpoint through Kong.
 - **gRPC port** — each RPC is only for the consumers listed for it in §10.5.3 (a design rule, §5.2 of the Platform Conventions).
-- **`X-Authenticated-User` is not used.** This module's REST port also accepts BFFs directly, so its authenticated endpoints verify the Access Token in the `Authorization` header themselves (§6 rule 3 of the Platform Conventions).
+- **Authenticated endpoints** read the user context from `X-Authenticated-User` (§6 of the Platform Conventions), like every other service.
 
-**REST port callers:**
+**Kong routes with BFF client credentials** (§5.3 of the Platform Conventions):
 
-| Caller | Client credential |
-|---|---|
-| Corporate Portal BFF (Next.js) | `corporate-portal-bff` |
-| Bank Administration Portal BFF (Laravel) | `bank-admin-bff` |
-| Kong (public and internal API Gateway) | – |
+| Route | Plugin | Allowed consumers |
+|---|---|---|
+| `POST /api/v1/auth/login` | `basic-auth` + `acl` | `corporate-portal-bff` |
+| `POST /api/v1/auth/admin/login` | `basic-auth` + `acl` | `bank-admin-bff` |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh` | `basic-auth` with an `anonymous` consumer | Both BFFs; requests without credentials (Mobile Approval) are forwarded as anonymous |
 
-BFF client credentials (§5.3 of the Platform Conventions) are kept in Vault and can be rotated.
+The Authentication Service reads `X-Consumer-Username` only on the routes above. `POST /api/v1/auth/oauth/token` and `POST /api/v1/auth/token/introspect` do not use Kong `basic-auth`: the credentials there belong to API clients and to Kong itself, and the Authentication Service verifies them (FR-TOKEN-008, §11.2).
 
 ---
 
@@ -975,8 +975,8 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 
 | Endpoint | Caller | Client identity established via |
 |---|---|---|
-| `POST /api/v1/auth/login` | Corporate Portal BFF (Next.js server, on the same internal network as the Authentication Service) | BFF client credentials (`Authorization: Basic`). Does not accept a `client_id` body field. |
-| `POST /api/v1/auth/admin/login` | Bank Administration Portal BFF (Laravel, on the same internal network as the Authentication Service); the portal is reachable only from the VPN | BFF client credentials (`Authorization: Basic`). Does not accept a `client_id` body field. Does not accept `company_code` — resolution is always in the internal bank realm. |
+| `POST /api/v1/auth/login` | Corporate Portal BFF (Next.js server), through Kong | BFF client credentials (`Authorization: Basic`), verified by Kong; Authentication reads `X-Consumer-Username`. Does not accept a `client_id` body field. |
+| `POST /api/v1/auth/admin/login` | Bank Administration Portal BFF (Laravel), through Kong; the portal is reachable only from the VPN | BFF client credentials (`Authorization: Basic`), verified by Kong; Authentication reads `X-Consumer-Username`. Does not accept a `client_id` body field. Does not accept `company_code` — resolution is always in the internal bank realm. |
 | `POST /api/v1/auth/mobile/login` | Mobile Approval app (native, from outside through the API Gateway) | Self-declared `client_id` field — **unauthenticated**. See BR-013 for the resulting constraint on its use. |
 
 **Client IP:** every caller of the REST port must send the end user's IP in `X-Client-IP`, following the rules in §16.9. It is the IP used for rate limiting, audit, and risk signals.
@@ -1040,7 +1040,7 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 **Response 200 (code: ERR-LOGIN-003):** Account locked. Returned only after the password has been verified as correct; includes `lockout_type` and `locked_until` (empty string for `PERMANENT`) inside `data`. A wrong password on a locked account is still `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Rate limited (includes `retry_after`, in seconds).
 
-**Caller verification:** This endpoint only accepts requests from the Corporate Portal BFF (the Next.js server), proven by the `corporate-portal-bff` client credentials (`Authorization: Basic`), not by anything in the body. This verified client identity is what the server uses for concurrent session policy and the JWT `aud` claim — see FR-LOGIN-001a.
+**Caller verification:** This endpoint only accepts requests from the Corporate Portal BFF (the Next.js server), proven by the `corporate-portal-bff` client credentials verified by Kong (`basic-auth` + `acl`), not by anything in the body. This verified client identity is what the server uses for concurrent session policy and the JWT `aud` claim — see FR-LOGIN-001a.
 
 ### POST /api/v1/auth/admin/login
 
@@ -1068,7 +1068,7 @@ There is no `company_code` field. A Bank Administrator is not owned by any corpo
 
 **Note on MFA:** For a Bank Administrator identity, MFA is always mandatory (BR-003) — both because the identity itself is flagged as a Bank Administrator in the Identity Context, and because the request arrived via this endpoint. Both conditions are deliberately redundant (defense-in-depth, BR-013), not relied on individually.
 
-**Caller verification:** This endpoint only accepts requests from the Bank Administration Portal BFF (Laravel), proven by the `bank-admin-bff` client credentials (`Authorization: Basic`). The `aud` claim and Bank Administrator session policy are derived from that identity. No API Gateway, public or internal, routes `/api/v1/auth/admin/login`. Authenticated API calls from the BFF go through the internal API Gateway, which remains the JWT verifier (§16.3).
+**Caller verification:** This endpoint only accepts requests from the Bank Administration Portal BFF (Laravel), proven by the `bank-admin-bff` client credentials verified by Kong (`basic-auth` + `acl`). The `aud` claim and Bank Administrator session policy are derived from that identity. Authenticated API calls from the BFF also go through Kong, which acts as the JWT verifier (§16.3).
 
 **Network boundary:** The portal itself remains reachable only from the internal network (VPN). This restriction and mandatory MFA above apply in addition to caller verification.
 
@@ -1156,7 +1156,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
 
 ### POST /api/v1/auth/token/refresh
 
-**Request (from the Corporate Portal BFF or the Bank Administration Portal BFF):** `{ "refresh_token": "..." }` — client identity is taken from the same BFF client credentials used at login (`Authorization: Basic`), not a body field (FR-TOKEN-004).
+**Request (from the Corporate Portal BFF or the Bank Administration Portal BFF):** `{ "refresh_token": "..." }` — the BFF sends the same client credentials as at login (`Authorization: Basic`); Authentication reads the client identity from `X-Consumer-Username`, not a body field (FR-TOKEN-004).
 **Request (from Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Standard success response with `data` holding the new access token + new refresh token.
 **Response 200 (code: ERR-TOKEN-003, reuse detected):** All sessions revoked; error message indicates security anomaly; `code_client: "05"` (client must clear session and redirect to login).
@@ -1994,8 +1994,8 @@ sequenceDiagram
     participant KB as Kafka (Outbox)
 
     U->>BFF: Login {company_code, username, password, device_fp}
-    BFF->>AS: POST /auth/login (BFF client credentials, X-Client-IP)
-    AS->>AS: Normalize company_code (realm already determined by the endpoint called + BFF client credentials, not a client_id in the body — see FR-LOGIN-001a)
+    BFF->>AS: POST /auth/login through Kong (BFF client credentials, X-Client-IP)
+    AS->>AS: Normalize company_code (realm already determined by the endpoint called + X-Consumer-Username from Kong, not a client_id in the body — see FR-LOGIN-001a)
     AS->>RD: Check rate limit for IP + company_code + username
     RD-->>AS: OK
     AS->>ID: resolveIdentity(company_code, username) via ACL
@@ -2033,7 +2033,7 @@ sequenceDiagram
     end
 ```
 
-**Note:** The diagram shows the web portals. The browser calls its portal BFF, which calls the Authentication Service directly on the internal network without passing through the API Gateway (FR-LOGIN-001a). The Corporate Portal uses `/auth/login`; the Bank Administration Portal uses `/auth/admin/login` without `company_code`, and MFA is always required there (§15.2). Mobile Approval calls `/auth/mobile/login` through the API Gateway and receives the tokens itself.
+**Note:** The diagram shows the web portals. The browser calls its portal BFF, which calls the Authentication Service through Kong with its client credentials (FR-LOGIN-001a). The diagram omits Kong for brevity. The Corporate Portal uses `/auth/login`; the Bank Administration Portal uses `/auth/admin/login` without `company_code`, and MFA is always required there (§15.2). Mobile Approval calls `/auth/mobile/login` through the API Gateway and receives the tokens itself.
 
 ## 15.2 Login with MFA (TOTP)
 
@@ -2048,7 +2048,7 @@ sequenceDiagram
     participant KB as Kafka
 
     U->>BFF: Login {company_code, username, password}
-    BFF->>AS: POST /auth/login (BFF client credentials, X-Client-IP)
+    BFF->>AS: POST /auth/login through Kong (BFF client credentials, X-Client-IP)
     AS->>AS: Resolve (company_code, username) -> identity_id via ACL
     AS->>CR: Verify password
     CR-->>AS: Valid
@@ -2059,7 +2059,7 @@ sequenceDiagram
     BFF-->>U: Prompt for TOTP code
 
     U->>BFF: MFA {mfa_session_token, TOTP, code}
-    BFF->>AS: POST /auth/mfa/verify (BFF client credentials, X-Client-IP)
+    BFF->>AS: POST /auth/mfa/verify through Kong (BFF client credentials, X-Client-IP)
     AS->>RD: Retrieve MFA session state
     RD-->>AS: Valid (identity_id, factor_id)
     AS->>MFA: Get TOTP factor secret
@@ -2125,7 +2125,7 @@ sequenceDiagram
 
     U->>BFF: Request with session cookie
     BFF->>BFF: Access Token due for refresh: acquire per-session lock, re-read session
-    BFF->>AS: POST /auth/token/refresh {refresh_token} (BFF client credentials, X-Client-IP)
+    BFF->>AS: POST /auth/token/refresh {refresh_token} through Kong (BFF client credentials, X-Client-IP)
     AS->>AS: Hash submitted token (SHA-256)
     AS->>SD: Find RefreshToken by hash
     SD-->>AS: RefreshToken record
@@ -2351,7 +2351,7 @@ Authentication Module acts as an OpenID Provider (OP). Endpoints:
 **Phase 1 exception — HS256:**
 To simplify early operations (no keypair, JWKS, or Vault Transit management), Phase 1 uses HS256. This exception is valid only because **the API Gateway is the only JWT verifier**, so the secret is shared with exactly one party outside the Auth Module, not with every downstream service. Conditions that must hold throughout Phase 1:
 - Cryptographically random secret of ≥ 32 bytes; must never be committed to a repository or baked into an image.
-- No service other than the API Gateway verifies JWTs locally, except the Auth Module itself as the issuer (for endpoints that BFFs also call directly; §10.5.4). A new service that needs to do so triggers an accelerated migration to RS256.
+- No service other than the API Gateway verifies JWTs locally. A new service that needs to do so triggers an accelerated migration to RS256.
 - `kid` header mandatory on every token. Verifiers pin the algorithm per `kid` and do not trust the `alg` from the token header (prevents *algorithm confusion* while HS256 and RS256 are active at the same time).
 
 **Migration to RS256 (F-011):** API Gateway configured to accept both the old HS256 `kid` and the new RS256 `kid` → Auth Module switches to RS256 → after ≥ the Access Token lifetime (15 minutes) and Restricted Token lifetime, the HS256 `kid` is removed from the Gateway and the secret destroyed.
@@ -2427,9 +2427,9 @@ Redis-backed sliding window counters. Returns `429 Too Many Requests` with `Retr
 **Trusted client IP:** Behind a BFF, the connection IP seen by the Authentication Service belongs to the BFF, not the user. Every "IP" in this document (rate limits, `LoginAttempt`, device and session records, risk signals) therefore means the end user's IP, carried as follows:
 1. **Edge:** the ingress in front of each portal and the API Gateways discard any `X-Client-IP` and `X-Forwarded-For` received from outside and set the IP from the actual connection. If a load balancer sits in front, only its configured address ranges are trusted to supply the original IP.
 2. **BFF:** takes the user's IP only from its ingress (in Laravel, `TrustProxies` limited to the ingress, never `*`) and sends it to the Authentication Service and the internal/public API Gateway as `X-Client-IP`, containing exactly one IPv4 or IPv6 address. It also forwards the browser's `User-Agent` and `Accept-Language`. Values from the request body or from browser JavaScript are never used.
-3. **Authentication Service:** reads `X-Client-IP` only after the caller has passed the REST port allowlist (§10.5.4). It never takes the first entry of `X-Forwarded-For`, because the user can forge it.
+3. **Authentication Service:** reads the `X-Client-IP` forwarded by Kong (the REST port only accepts Kong, §10.5.4). It never takes the first entry of `X-Forwarded-For`, because the user can forge it.
 4. **Missing or invalid header:** the request is rejected with `ERR-SYSTEM-001` and alerted on. There is no fallback to the connection IP, because that would put all portal users under a single limit.
-5. **API Gateway limit:** for requests from a BFF, identified by its Kong consumer credentials, the gateway keys its limit on `X-Client-IP`; for all others, on the connection IP. Web portal logins do not pass through the API Gateway, so the same 100 requests/minute limit is applied at the portal ingress.
+5. **API Gateway limit:** for requests from a BFF, identified by its Kong consumer credentials, the gateway keys its limit on `X-Client-IP`; for all others, on the connection IP. Web portal logins also pass through the API Gateway, so the 100 requests/minute limit applies in one place.
 6. **Audit:** the user's IP and the caller's identity (the BFF `client_id`) are logged together.
 
 ## 16.10 Device Fingerprinting

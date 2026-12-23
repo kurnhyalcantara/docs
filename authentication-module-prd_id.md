@@ -472,7 +472,7 @@ Bank Administrator tidak dimiliki oleh korporasi mana pun dan login lewat endpoi
 
 **FR-LOGIN-001a: Identitas Pemanggil Login**
 Setiap client memiliki endpoint login sendiri (§11.1). Identitas client ditentukan oleh endpoint dan bukti identitas pemanggil, tidak pernah oleh nilai di body request:
-- `/auth/login` hanya menerima BFF Corporate Portal (Next.js), dan `/auth/admin/login` hanya menerima BFF Bank Administration Portal (Laravel). Keduanya dibuktikan dengan kredensial client BFF: `client_id` dan `client_secret` lewat `Authorization: Basic` (§5.3 Konvensi Platform). Kredensial yang tidak ada atau salah ditolak dengan `ERR-ACCESS-001`.
+- `/auth/login` hanya menerima BFF Corporate Portal (Next.js), dan `/auth/admin/login` hanya menerima BFF Bank Administration Portal (Laravel). Keduanya dibuktikan dengan kredensial client BFF yang diverifikasi Kong (plugin `basic-auth` dan `acl`, §5.3 Konvensi Platform); Auth Service membaca identitas client dari `X-Consumer-Username`. Request tanpa kredensial yang benar sudah ditolak Kong.
 - `/auth/mobile/login` melayani Mobile Approval. `client_id`-nya diklaim sendiri dan tidak terautentikasi, sehingga penggunaannya dibatasi BR-013.
 - Identitas yang ditetapkan di sini menentukan realm, klaim `aud`, dan kebijakan sesi (FR-LOGIN-006, FR-SESSION-002).
 
@@ -720,7 +720,7 @@ Opak, acak kriptografis (minimum 32 byte). Hanya hash SHA-256 yang disimpan di s
 
 **FR-TOKEN-004: Rotasi Refresh Token**
 Saat penukaran: validasi token, validasi sesi, tandai token lama sebagai `USED`, bangkitkan token baru, terbitkan Access Token baru.
-**Identitas client:** untuk portal web, diambil dari kredensial client BFF seperti saat login (FR-LOGIN-001a), bukan dari body request. Mobile Approval mengirim `client_id`, dengan batasan BR-013.
+**Identitas client:** untuk portal web, diambil dari `X-Consumer-Username` seperti saat login (FR-LOGIN-001a), bukan dari body request. Request anonim (`X-Anonymous-Consumer: true`) adalah Mobile Approval, yang mengirim `client_id`, dengan batasan BR-013.
 **Deteksi penggunaan ulang:** Jika token berstatus `USED` dikirimkan, cabut seluruh token family dan sesi terkait. Memancarkan `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Pencabutan Token**
@@ -942,19 +942,19 @@ Daftar berikut **bukan komitmen scope** rilis ini; hanya contoh kebutuhan yang m
 
 Otorisasi pemanggil mengikuti §5 Konvensi Platform; penanganan galat gRPC, pengelolaan stream, dan observabilitas mengikuti §8 Konvensi Platform.
 
-- **Port REST** — hanya Kong dan kedua BFF (tabel di bawah). Kebijakan per endpoint di §11.1 (mis. `/auth/login` hanya BFF Corporate Portal, `/auth/admin/login` hanya BFF Bank Administration Portal) ditegakkan lewat kredensial client BFF.
+- **Port REST** — hanya Kong. BFF dan Mobile Approval memanggil seluruh endpoint lewat Kong.
 - **Port gRPC** — setiap RPC hanya untuk konsumen yang tercantum untuknya di §10.5.3 (aturan desain, §5.2 Konvensi Platform).
-- **`X-Authenticated-User` tidak dipakai.** Port REST modul ini juga menerima BFF secara langsung, sehingga endpoint terautentikasinya memverifikasi Access Token di header `Authorization` sendiri (§6 poin 3 Konvensi Platform).
+- **Endpoint terautentikasi** membaca konteks pengguna dari `X-Authenticated-User` (§6 Konvensi Platform), sama seperti service lain.
 
-**Pemanggil port REST:**
+**Route Kong dengan kredensial client BFF** (§5.3 Konvensi Platform):
 
-| Pemanggil | Kredensial client |
-|---|---|
-| BFF Corporate Portal (Next.js) | `corporate-portal-bff` |
-| BFF Bank Administration Portal (Laravel) | `bank-admin-bff` |
-| Kong (API Gateway publik dan internal) | – |
+| Route | Plugin | Consumer yang diizinkan |
+|---|---|---|
+| `POST /api/v1/auth/login` | `basic-auth` + `acl` | `corporate-portal-bff` |
+| `POST /api/v1/auth/admin/login` | `basic-auth` + `acl` | `bank-admin-bff` |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh` | `basic-auth` dengan consumer `anonymous` | Kedua BFF; request tanpa kredensial (Mobile Approval) diteruskan sebagai anonim |
 
-Kredensial client BFF (§5.3 Konvensi Platform) disimpan di Vault dan dapat dirotasi.
+Auth Service membaca `X-Consumer-Username` hanya di route di atas. `POST /api/v1/auth/oauth/token` dan `POST /api/v1/auth/token/introspect` tidak memakai `basic-auth` Kong: kredensial di sana milik API client dan Kong sendiri, dan diverifikasi Auth Service (FR-TOKEN-008, §11.2).
 
 ---
 
@@ -974,8 +974,8 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 
 | Endpoint | Pemanggil | Identitas client dibuktikan via |
 |---|---|---|
-| `POST /api/v1/auth/login` | BFF Corporate Portal (server Next.js, di network internal yang sama dengan Auth Service) | Kredensial client BFF (`Authorization: Basic`). Tidak menerima field `client_id` di body. |
-| `POST /api/v1/auth/admin/login` | BFF Bank Administration Portal (Laravel, di network internal yang sama dengan Auth Service); portal hanya dapat dijangkau dari VPN | Kredensial client BFF (`Authorization: Basic`). Tidak menerima field `client_id` di body. Tidak menerima `company_code` — resolusi selalu di realm internal bank. |
+| `POST /api/v1/auth/login` | BFF Corporate Portal (server Next.js), lewat Kong | Kredensial client BFF (`Authorization: Basic`), diverifikasi Kong; Auth membaca `X-Consumer-Username`. Tidak menerima field `client_id` di body. |
+| `POST /api/v1/auth/admin/login` | BFF Bank Administration Portal (Laravel), lewat Kong; portal hanya dapat dijangkau dari VPN | Kredensial client BFF (`Authorization: Basic`), diverifikasi Kong; Auth membaca `X-Consumer-Username`. Tidak menerima field `client_id` di body. Tidak menerima `company_code` — resolusi selalu di realm internal bank. |
 | `POST /api/v1/auth/mobile/login` | Aplikasi Mobile Approval (native, dari luar lewat API Gateway) | Field `client_id` yang diklaim sendiri — **tidak terautentikasi**. Lihat BR-013 untuk batasan penggunaannya. |
 
 **IP client:** setiap pemanggil port REST wajib mengirim IP pengguna akhir di header `X-Client-IP` sesuai aturan §16.9. IP inilah yang dipakai untuk rate limit, audit, dan sinyal risiko.
@@ -1039,7 +1039,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 **Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` (string kosong untuk `PERMANENT`) di dalam `data`. Kata sandi salah pada akun terkunci tetap `ERR-LOGIN-001`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit (menyertakan `retry_after`, dalam detik).
 
-**Verifikasi caller:** Endpoint ini hanya menerima request dari BFF Corporate Portal (server Next.js), dibuktikan dengan kredensial client `corporate-portal-bff` (`Authorization: Basic`), bukan dari isi body. Identitas client yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FR-LOGIN-001a.
+**Verifikasi caller:** Endpoint ini hanya menerima request dari BFF Corporate Portal (server Next.js), dibuktikan dengan kredensial client `corporate-portal-bff` yang diverifikasi Kong (`basic-auth` + `acl`), bukan dari isi body. Identitas client yang terverifikasi inilah yang dipakai server untuk kebijakan sesi bersamaan dan klaim `aud` di JWT — lihat FR-LOGIN-001a.
 
 ### POST /api/v1/auth/admin/login
 
@@ -1067,7 +1067,7 @@ Tidak ada field `company_code`. Bank Administrator tidak dimiliki korporasi mana
 
 **Catatan MFA:** Untuk identity Bank Administrator, MFA selalu wajib (BR-003) — baik karena identity itu sendiri berstatus Bank Administrator di Identity Context, maupun karena request masuk lewat endpoint ini. Keduanya sengaja redundan (defense-in-depth, BR-013), bukan salah satunya dianggap cukup sendirian.
 
-**Verifikasi caller:** Endpoint ini hanya menerima request dari BFF Bank Administration Portal (Laravel), dibuktikan dengan kredensial client `bank-admin-bff` (`Authorization: Basic`). Klaim `aud` dan kebijakan sesi Bank Administrator ditentukan dari identitas tersebut. Tidak ada API Gateway, publik maupun internal, yang merutekan `/api/v1/auth/admin/login`. Panggilan API terautentikasi dari BFF melewati API Gateway internal, yang tetap berperan sebagai verifier JWT (§16.3).
+**Verifikasi caller:** Endpoint ini hanya menerima request dari BFF Bank Administration Portal (Laravel), dibuktikan dengan kredensial client `bank-admin-bff` yang diverifikasi Kong (`basic-auth` + `acl`). Klaim `aud` dan kebijakan sesi Bank Administrator ditentukan dari identitas tersebut. Panggilan API terautentikasi dari BFF juga melewati Kong, yang berperan sebagai verifier JWT (§16.3).
 
 **Batas jaringan:** Portal tetap hanya dapat diakses dari jaringan internal (VPN). Pembatasan ini dan MFA wajib di atas berlaku sebagai tambahan atas verifikasi caller.
 
@@ -1155,7 +1155,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 
 ### POST /api/v1/auth/token/refresh
 
-**Request (dari BFF Corporate Portal atau BFF Bank Administration Portal):** `{ "refresh_token": "..." }` — identitas client diambil dari kredensial client BFF yang sama seperti saat login (`Authorization: Basic`), bukan field body (FR-TOKEN-004).
+**Request (dari BFF Corporate Portal atau BFF Bank Administration Portal):** `{ "refresh_token": "..." }` — BFF mengirim kredensial client yang sama seperti saat login (`Authorization: Basic`); Auth membaca identitas client dari `X-Consumer-Username`, bukan field body (FR-TOKEN-004).
 **Request (dari Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Respons sukses standar dengan `data` berisi access token baru + refresh token baru.
 **Response 200 (code: ERR-TOKEN-003, penggunaan ulang terdeteksi):** Seluruh sesi dicabut; pesan galat menunjukkan adanya anomali keamanan; `code_client: "05"` (klien wajib membersihkan sesi dan redirect ke login).
@@ -1993,8 +1993,8 @@ sequenceDiagram
     participant KB as Kafka (Outbox)
 
     U->>BFF: Login {company_code, username, password, device_fp}
-    BFF->>AS: POST /auth/login (kredensial client BFF, X-Client-IP)
-    AS->>AS: Normalisasi company_code (realm sudah ditentukan oleh endpoint yang dipanggil + kredensial client BFF, bukan client_id di body — lihat FR-LOGIN-001a)
+    BFF->>AS: POST /auth/login lewat Kong (kredensial client BFF, X-Client-IP)
+    AS->>AS: Normalisasi company_code (realm sudah ditentukan oleh endpoint yang dipanggil + X-Consumer-Username dari Kong, bukan client_id di body — lihat FR-LOGIN-001a)
     AS->>RD: Periksa rate limit untuk IP + company_code + username
     RD-->>AS: OK
     AS->>ID: resolveIdentity(company_code, username) melalui ACL
@@ -2032,7 +2032,7 @@ sequenceDiagram
     end
 ```
 
-**Catatan:** Diagram menggambarkan portal web. Peramban memanggil BFF portalnya, lalu BFF memanggil Auth Service langsung di network internal tanpa melewati API Gateway (FR-LOGIN-001a). Corporate Portal memakai `/auth/login`; Bank Administration Portal memakai `/auth/admin/login` tanpa `company_code`, dan di sana MFA selalu wajib (§15.2). Mobile Approval memanggil `/auth/mobile/login` lewat API Gateway dan menerima token sendiri.
+**Catatan:** Diagram menggambarkan portal web. Peramban memanggil BFF portalnya, lalu BFF memanggil Auth Service lewat Kong dengan kredensial client-nya (FR-LOGIN-001a). Diagram menyederhanakan Kong. Corporate Portal memakai `/auth/login`; Bank Administration Portal memakai `/auth/admin/login` tanpa `company_code`, dan di sana MFA selalu wajib (§15.2). Mobile Approval memanggil `/auth/mobile/login` lewat API Gateway dan menerima token sendiri.
 
 ## 15.2 Login dengan MFA (TOTP)
 
@@ -2047,7 +2047,7 @@ sequenceDiagram
     participant KB as Kafka
 
     U->>BFF: Login {company_code, username, password}
-    BFF->>AS: POST /auth/login (kredensial client BFF, X-Client-IP)
+    BFF->>AS: POST /auth/login lewat Kong (kredensial client BFF, X-Client-IP)
     AS->>AS: Resolve (company_code, username) -> identity_id melalui ACL
     AS->>CR: Verifikasi kata sandi
     CR-->>AS: Valid
@@ -2058,7 +2058,7 @@ sequenceDiagram
     BFF-->>U: Minta kode TOTP
 
     U->>BFF: MFA {mfa_session_token, TOTP, code}
-    BFF->>AS: POST /auth/mfa/verify (kredensial client BFF, X-Client-IP)
+    BFF->>AS: POST /auth/mfa/verify lewat Kong (kredensial client BFF, X-Client-IP)
     AS->>RD: Ambil state sesi MFA
     RD-->>AS: Valid (identity_id, factor_id)
     AS->>MFA: Ambil secret faktor TOTP
@@ -2124,7 +2124,7 @@ sequenceDiagram
 
     U->>BFF: Request dengan cookie sesi
     BFF->>BFF: Access Token perlu di-refresh: ambil lock per sesi, baca ulang sesi
-    BFF->>AS: POST /auth/token/refresh {refresh_token} (kredensial client BFF, X-Client-IP)
+    BFF->>AS: POST /auth/token/refresh {refresh_token} lewat Kong (kredensial client BFF, X-Client-IP)
     AS->>AS: Hash token yang dikirim (SHA-256)
     AS->>SD: Cari RefreshToken berdasarkan hash
     SD-->>AS: Catatan RefreshToken
@@ -2350,7 +2350,7 @@ Modul Autentikasi berperan sebagai OpenID Provider (OP). Endpoint:
 **Pengecualian Fase 1 — HS256:**
 Untuk menyederhanakan operasional awal (tanpa pengelolaan keypair, JWKS, dan Vault Transit), Fase 1 memakai HS256. Pengecualian ini hanya sah karena **API Gateway adalah satu-satunya verifier JWT**, sehingga secret dibagikan ke tepat satu pihak di luar Auth Module, bukan ke setiap layanan hilir. Syarat yang wajib dipenuhi selama Fase 1:
 - Secret acak kriptografis ≥ 32 byte; tidak boleh di-commit ke repositori atau dimasukkan ke image.
-- Tidak ada layanan selain API Gateway yang memverifikasi JWT secara lokal, kecuali Auth Module sendiri sebagai penerbit (untuk endpoint yang juga dipanggil BFF langsung; §10.5.4). Layanan baru yang membutuhkannya memicu percepatan migrasi ke RS256.
+- Tidak ada layanan selain API Gateway yang memverifikasi JWT secara lokal. Layanan baru yang membutuhkannya memicu percepatan migrasi ke RS256.
 - Header `kid` wajib di setiap token. Verifier mengunci algoritma per `kid` dan tidak memercayai `alg` dari header token (mencegah *algorithm confusion* saat HS256 dan RS256 aktif bersamaan).
 
 **Migrasi ke RS256 (F-011):** API Gateway dikonfigurasi menerima `kid` HS256 lama dan `kid` RS256 baru → Auth Module berpindah ke RS256 → setelah ≥ masa berlaku Access Token (15 menit) dan Restricted Token, `kid` HS256 dicabut dari Gateway dan secret dimusnahkan.
@@ -2426,9 +2426,9 @@ Penghitung sliding window berbasis Redis. Mengembalikan `429 Too Many Requests` 
 **IP client tepercaya:** Di belakang BFF, IP koneksi yang dilihat Auth Service adalah milik BFF, bukan pengguna. Karena itu setiap "IP" di dokumen ini (rate limit, `LoginAttempt`, catatan perangkat dan sesi, sinyal risiko) berarti IP pengguna akhir, yang diteruskan sebagai berikut:
 1. **Tepi:** ingress di depan tiap portal dan API Gateway membuang `X-Client-IP` dan `X-Forwarded-For` yang diterima dari luar, lalu mengisi IP dari koneksi sebenarnya. Bila ada load balancer di depannya, hanya rentang alamat load balancer yang dikonfigurasi yang dipercaya memberikan IP asli.
 2. **BFF:** mengambil IP pengguna hanya dari ingress-nya (di Laravel, `TrustProxies` dibatasi ke ingress, tidak pernah `*`) dan mengirimkannya ke Auth Service serta API Gateway internal/publik sebagai `X-Client-IP`, berisi tepat satu alamat IPv4 atau IPv6. BFF juga meneruskan `User-Agent` dan `Accept-Language` peramban. Nilai dari body request atau JavaScript di peramban tidak pernah dipakai.
-3. **Auth Service:** membaca `X-Client-IP` hanya setelah pemanggil lolos allowlist port REST (§10.5.4). Entri pertama `X-Forwarded-For` tidak pernah dipakai, karena dapat dipalsukan pengguna.
+3. **Auth Service:** membaca `X-Client-IP` yang diteruskan Kong (port REST hanya menerima Kong, §10.5.4). Entri pertama `X-Forwarded-For` tidak pernah dipakai, karena dapat dipalsukan pengguna.
 4. **Header tidak ada atau tidak valid:** request ditolak dengan `ERR-SYSTEM-001` dan di-alert. Tidak ada fallback ke IP koneksi, karena seluruh pengguna portal akan berbagi satu batas.
-5. **Batas di API Gateway:** untuk request dari BFF, yang dikenali dari kredensial consumer Kong miliknya, gateway memakai `X-Client-IP` sebagai kunci; untuk selain itu, IP koneksi. Login portal web tidak melewati API Gateway, sehingga batas 100 permintaan/menit yang sama diterapkan di ingress portal.
+5. **Batas di API Gateway:** untuk request dari BFF, yang dikenali dari kredensial consumer Kong miliknya, gateway memakai `X-Client-IP` sebagai kunci; untuk selain itu, IP koneksi. Login portal web juga melewati API Gateway, sehingga batas 100 permintaan/menit berlaku di satu tempat.
 6. **Audit:** IP pengguna dan identitas pemanggil (`client_id` BFF) dicatat bersama.
 
 ## 16.10 Sidik Jari Perangkat (Device Fingerprinting)
