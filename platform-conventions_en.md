@@ -70,7 +70,7 @@ All service containers are stateless, so more than one instance can run. State i
 | Layer | Technology | Rationale |
 |---|---|---|
 | Runtime | Go 1.26+ | Performance, low memory footprint, single static binary deployment |
-| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (§4.4) |
+| Framework | `go-chi/chi` v5; `grpc-go` | REST is handwritten with the chi router, with no code generator; gRPC only for service-to-service internal RPCs and streaming (§4.1) |
 | API Protocol (primary) | REST/JSON over HTTPS | All unary (request–response) interactions; easiest to consume for BFFs, mobile apps, and the API gateway |
 | API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §4 |
 | Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection for the `.proto` contracts |
@@ -118,32 +118,6 @@ Transport is chosen by the communication pattern required, not by technology pre
 2. **Optional gRPC server** — REST does not depend on the gRPC server; the gRPC server runs only when an internal or streaming RPC has shipped.
 3. **Consumers separated per port, both ways** — the REST port serves only Kong; the gRPC port serves only the backend services listed per RPC (§5.2).
 
-## 4.4 Decision Background: REST with chi, not grpc-gateway
-
-Decided 2026-12-15, and updated 2026-12-22 (REST without a code generator and without OpenAPI).
-
-**Context.** The initial design derived REST from `.proto` through grpc-gateway: every REST endpoint was a gRPC RPC annotated with `google.api.http`, and the gateway forwarded requests to the service's own gRPC server over a loopback connection. When the success envelope and the `rc_*` catalog were implemented, the costs became visible:
-
-- The success envelope had to be injected through a hook (`WithForwardResponseRewriter`), with special cases for streaming routes.
-- HTTP status was derived from gRPC codes, so HTTP 200 for business errors, 429, and 204 had to be forced through configuration.
-- gRPC metadata leaked into HTTP as `Grpc-Metadata-*` headers unless filtered.
-- The loopback added a hop and double serialization per request, and the gRPC server could not be turned off.
-- Every public RPC was also available on the gRPC port, although no backend service needed it there.
-- Typical BFF needs (cookies, security headers, per-endpoint rate limits) had to be handled outside the grpc-gateway model.
-
-**Options considered:**
-
-| Option | Pros | Cons |
-|---|---|---|
-| A. Keep grpc-gateway | One `.proto` contract for REST and gRPC | All the costs above remain; fits only when most capabilities are needed on both REST and gRPC, which is not the case on this platform (§4.1) |
-| **B. REST with chi (chosen)** | Full HTTP control (status, headers, cookies, envelope, RFC 7807) without hooks; no loopback; the gRPC port holds only internal and streaming RPCs | Two contracts; middleware needs HTTP and gRPC counterparts; extra REST DTO mappers |
-| C. Connect-RPC + Vanguard | No loopback; still one proto contract | REST still follows the gRPC model; Vanguard is still v0.x; `kingler` would have to migrate off `grpc-go` |
-
-**Accepted consequences:**
-- **Two contracts.** REST is specified in §11 of the module PRD, gRPC in `.proto` in `probopass`. REST has no automatic lint or breaking-change detection like `buf lint`/`buf breaking`; changes are reviewed as document changes and guarded by handler tests (§4.2).
-- **Duplicated middleware.** Request ID, logging, recovery, and error mapping need HTTP and gRPC versions. The logic (`apperror`, `errcatalog`) is shared; only the adapters are duplicated.
-- **Capabilities needed on both transports** are defined in both contracts, with one use case and two adapters (§4.1 rule 2).
-
 # 5. Network and Caller Authorization
 
 ## 5.1 Network Model (Docker Compose)
@@ -184,8 +158,8 @@ A BFF is an OAuth confidential client: it runs on a server, so it can hold a sec
 
 - **Kong consumers.** Each BFF is registered as a Kong consumer (e.g. `corporate-portal-bff`, `bank-admin-bff`) with a `basic-auth` plugin credential. The secret is supplied through an environment variable when Kong's declarative configuration is loaded, and is not written in a committed file.
 - **Routes that use client credentials.** The BFF sends `client_id` and `client_secret` in the `Authorization: Basic` header only to routes that enable the `basic-auth` plugin (set by the module PRD). The plugin uses `hide_credentials: true`, so the header is not forwarded to the service. These are routes where no token exists yet (e.g. login, MFA verification, refresh). Calls that carry an Access Token only send `Authorization: Bearer`, with no Basic credentials; the BFF is recognized from the web portal `aud` claim of the token, because only the BFF server holds that token.
-- **One route for one BFF.** When a route may only be called by a specific BFF, the `acl` plugin restricts it to that consumer. Missing or wrong credentials are rejected by Kong (HTTP 401), and consumers outside the `acl` are rejected by Kong (HTTP 403), with Kong's default body. Only a misconfigured BFF sees these rejections, never an end user.
-- **Routes shared with other clients.** When the same route is also called by a client without credentials (e.g. the mobile app), `basic-auth` is configured with an `anonymous` consumer, so requests without credentials are still forwarded as anonymous.
+- **Routes for a single BFF.** Some routes may be called by only one BFF, e.g. `/auth/login` only by `corporate-portal-bff`. Each BFF consumer is placed in its own `acl` group, and the `acl` plugin on such a route allows only the intended BFF's group. Missing or wrong credentials are rejected by `basic-auth` (HTTP 401), and consumers outside that group are rejected by `acl` (HTTP 403). Both rejections use Kong's default body, not the §7 format, because they are caused by a misconfigured BFF, not by an end-user error.
+- **Routes shared with other clients.** The mobile app is not given client credentials, because a shared secret distributed to every app installation cannot be kept secret (public client). When the same route is called by both a BFF and the mobile app, `basic-auth` is configured with an `anonymous` consumer, so requests without credentials are forwarded as anonymous. Requests with wrong credentials are also forwarded as anonymous rather than rejected; services must therefore reject anonymous requests for sessions or tokens that belong to a web portal.
 - **Client identity forwarded by Kong.** After verifying the credentials, Kong forwards `X-Consumer-Username` (and `X-Anonymous-Consumer: true` for anonymous requests). Services read this header only on routes that use `basic-auth`, because on those routes Kong always overwrites any value sent by the client. This identity determines the realm, the `aud` claim, and the session policy (Authentication PRD FR-LOGIN-001a). Values in the request body are never used for this.
 
 # 6. User Context from the API Gateway (`X-Authenticated-User`)
@@ -193,7 +167,7 @@ A BFF is an OAuth confidential client: it runs on a server, so it can hold a sec
 The API Gateway (Kong) validates the Access Token on every request (JWT verification and the `jti` revocation list, or introspection; see Authentication PRD FR-TOKEN-002, FR-TOKEN-005, FR-TOKEN-006), then forwards its claims to the services behind it in a single `X-Authenticated-User` header containing JSON. This header is the source of user identity for domain services: services do not verify JWTs themselves (Authentication PRD §16.3) and do not call Authentication to fetch session context.
 
 ```
-X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"scope":"read:payments write:payments"}
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
 ```
 
 | Field | Source claim | Notes |
@@ -205,9 +179,9 @@ X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_a
 | `aud` | `aud` | String array; the token audience, used to restrict endpoints per portal |
 | `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
 | `amr` | `amr` | String array, RFC 8176 values (Authentication PRD FR-TOKEN-001) |
-| `scope` | `scope` | Space-separated |
+| `roles` | `roles` | String array; the user's roles from Authorization. Empty (`[]`) when there are none |
 
-All values are strings (except `aud` and `amr`, string arrays), following the §7 contract convention. Empty fields are set to `""`, not omitted.
+All values are strings (except `aud`, `amr`, and `roles`, string arrays), following the §7 contract convention. Empty fields are set to `""` (or `[]` for arrays), not omitted.
 
 Rules:
 1. **Client-supplied header is dropped.** Kong removes any `X-Authenticated-User` sent by the client before adding its own. A request to an endpoint that requires a token, but whose token is invalid, is rejected at Kong and not forwarded. The header is built by a custom Kong step (`pre-function` or a small Lua plugin), because Kong OSS's bundled plugins do not produce this JSON. The same step also sets `X-Client-IP`: trusted from the BFF when the token's `aud` is a web portal, otherwise filled with the connection IP (Authentication PRD §16.9).
@@ -234,17 +208,17 @@ Errors follow RFC 7807, without the `status` field. Example business error (HTTP
 
 ```json
 {
-  "type": "https://auth.bank.com/errors/ERR-LOGIN-001",
-  "title": "Invalid Credentials",
-  "detail": "The provided credentials are incorrect.",
-  "instance": "/api/v1/auth/login",
   "code": "ERR-LOGIN-001",
   "code_client": "02",
-  "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890"
+  "detail": "The provided credentials are incorrect.",
+  "instance": "/api/v1/auth/login",
+  "title": "Invalid Credentials",
+  "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890",
+  "type": "https://auth.bank.com/errors/ERR-LOGIN-001"
 }
 ```
 
-`type` is the base URL followed by `code` (`about:blank` when no base URL is configured); `title` and `detail` come from the response code catalog (§7.4); `instance` is the request path; `trace_id` comes from the active OpenTelemetry trace or the `X-Request-Id` header and is omitted when neither exists. Extra error data is rendered inside a `data` object; `data` is omitted when the error carries no extra data.
+`type` is the base URL followed by `code` (`about:blank` when no base URL is configured); `title` and `detail` come from the response code catalog (§7.4); `instance` is the request path; `trace_id` comes from the active OpenTelemetry trace or the `X-Request-Id` header and is omitted when neither exists. Extra error data is rendered inside a `data` object; `data` is omitted when the error carries no extra data. `type` is only an identifier for the error kind: the URL is not guaranteed to resolve, and clients distinguish errors by `code`.
 
 ## 7.3 Success Response
 
@@ -268,11 +242,11 @@ Errors follow RFC 7807, without the `status` field. Example business error (HTTP
 |---|---|---|---|
 | 1 | `rc_feature` | `rc` and `type` (the feature, e.g. `"POST /api/v1/auth/login"`) | `rc`, `type`, `title`, `description` |
 | 2 | `rc_general` | `rc` | `rc`, `title`, `description` |
-| 3 | – | – | Built-in message naming the code, so a response is always formed |
+| 3 | – | – | Fixed fallback message, so a response is always formed |
 
 - `rc` is a business code (e.g. `ERR-LOGIN-001`) or the success code `00`. Resolution tries `rc_feature` first and falls back to `rc_general`.
+- When `rc` is in neither table, the fallback message is used: `title` "Terjadi Kesalahan" and `detail` "Kami belum dapat memproses permintaan Anda. Silakan coba beberapa saat lagi. Jika masih terjadi, hubungi layanan bantuan." The `code` field still carries the original code. For the success code `00` only, the fallback is `title` "Berhasil" and `detail` "Permintaan Anda berhasil diproses."
 - Results (including "not found") are cached in memory for 10 minutes (configurable). Query failures are logged, treated as "not found" for that step, and not cached.
-- A code that is masked to the client is still logged with its original code.
 
 ## 7.5 Common Codes
 

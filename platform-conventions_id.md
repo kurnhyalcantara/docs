@@ -70,7 +70,7 @@ Seluruh container service bersifat stateless, sehingga dapat dijalankan lebih da
 | Lapisan | Teknologi | Alasan |
 |---|---|---|
 | Runtime | Go 1.26+ | Performa tinggi, penggunaan memori rendah, deployment sebagai binary statis tunggal |
-| Framework | `go-chi/chi` v5; `grpc-go` | REST ditulis manual dengan router chi, tanpa code generator; gRPC hanya untuk RPC internal antar service dan streaming (§4.4) |
+| Framework | `go-chi/chi` v5; `grpc-go` | REST ditulis manual dengan router chi, tanpa code generator; gRPC hanya untuk RPC internal antar service dan streaming (§4.1) |
 | Protokol API (utama) | REST/JSON over HTTPS | Seluruh interaksi unary (request–response); paling mudah dikonsumsi BFF, aplikasi mobile, dan API gateway |
 | Protokol API (sekunder) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary antar service backend (bukan BFF) dan kebutuhan streaming (server, client, bidirectional); lihat §4 |
 | Tooling Kontrak | Buf (`buf lint`, `buf breaking`) | Linting dan deteksi breaking change pada kontrak `.proto` |
@@ -118,32 +118,6 @@ Transport ditentukan oleh pola komunikasi yang dibutuhkan, bukan oleh preferensi
 2. **Server gRPC opsional** — REST tidak bergantung pada server gRPC; server gRPC hanya dijalankan bila ada RPC internal atau streaming yang dirilis.
 3. **Pemisahan konsumen per port, dua arah** — port REST hanya melayani Kong; port gRPC hanya melayani service backend yang tercantum per RPC (§5.2).
 
-## 4.4 Latar Keputusan: REST dengan chi, bukan grpc-gateway
-
-Diputuskan 2026-12-15, dan diperbarui 2026-12-22 (REST tanpa code generator dan tanpa OpenAPI).
-
-**Konteks.** Rancangan awal membuat REST dari `.proto` lewat grpc-gateway: setiap endpoint REST adalah RPC gRPC beranotasi `google.api.http`, dan gateway meneruskan request ke server gRPC sendiri lewat koneksi loopback. Saat envelope sukses dan katalog `rc_*` diterapkan, biayanya terlihat:
-
-- Envelope sukses harus disisipkan lewat hook (`WithForwardResponseRewriter`), dengan kasus khusus untuk route streaming.
-- Status HTTP diturunkan dari kode gRPC, sehingga HTTP 200 untuk error bisnis, 429, dan 204 harus dipaksakan lewat konfigurasi.
-- Metadata gRPC bocor ke HTTP sebagai header `Grpc-Metadata-*` bila tidak disaring.
-- Loopback menambah satu hop dan serialisasi ganda per request, dan server gRPC tidak dapat dimatikan.
-- Seluruh RPC publik ikut tersedia di port gRPC, padahal tidak ada service backend yang membutuhkannya.
-- Kebutuhan khas BFF (cookie, header keamanan, rate limit per endpoint) harus dikerjakan di luar model grpc-gateway.
-
-**Opsi yang ditimbang:**
-
-| Opsi | Kelebihan | Kekurangan |
-|---|---|---|
-| A. Tetap grpc-gateway | Satu kontrak `.proto` untuk REST dan gRPC | Seluruh biaya di atas tetap ada; tepat hanya bila sebagian besar kapabilitas dibutuhkan di REST dan gRPC sekaligus, dan di platform ini tidak demikian (§4.1) |
-| **B. REST dengan chi (dipilih)** | Kontrol HTTP penuh (status, header, cookie, envelope, RFC 7807) tanpa hook; tanpa loopback; port gRPC hanya berisi RPC internal dan streaming | Dua kontrak; middleware perlu padanan HTTP dan gRPC; mapper DTO REST tambahan |
-| C. Connect-RPC + Vanguard | Tanpa loopback; tetap satu kontrak proto | REST tetap mengikuti model gRPC; Vanguard masih v0.x; `kingler` harus migrasi dari `grpc-go` |
-
-**Konsekuensi yang diterima:**
-- **Dua kontrak.** REST dispesifikasikan di §11 PRD modul, gRPC di `.proto` `probopass`. REST tidak punya lint maupun deteksi breaking change otomatis seperti `buf lint`/`buf breaking`; perubahannya ditinjau lewat review dokumen dan dijaga test handler (§4.2).
-- **Middleware ganda.** Request ID, logging, recovery, dan pemetaan error perlu versi HTTP dan gRPC. Logikanya (`apperror`, `errcatalog`) dipakai bersama; yang ganda hanya adaptornya.
-- **Kapabilitas yang dibutuhkan di kedua transport** didefinisikan di kedua kontrak, dengan satu use case dan dua adapter (§4.1 aturan 2).
-
 # 5. Jaringan dan Otorisasi Pemanggil
 
 ## 5.1 Model Jaringan (Docker Compose)
@@ -184,8 +158,8 @@ BFF adalah OAuth confidential client: berjalan di server, sehingga aman menyimpa
 
 - **Consumer Kong.** Setiap BFF didaftarkan sebagai consumer Kong (mis. `corporate-portal-bff`, `bank-admin-bff`) dengan kredensial plugin `basic-auth`. Secret diisi lewat environment variable saat konfigurasi deklaratif Kong dimuat, tidak ditulis di file yang di-commit.
 - **Route yang memakai kredensial client.** BFF mengirim `client_id` dan `client_secret` lewat header `Authorization: Basic` hanya ke route yang mengaktifkan plugin `basic-auth` (ditetapkan PRD modul). Plugin memakai `hide_credentials: true`, sehingga header itu tidak diteruskan ke service. Route seperti ini adalah route yang belum memiliki token (mis. login, verifikasi MFA, refresh). Panggilan yang membawa Access Token cukup mengirim `Authorization: Bearer`, tanpa kredensial Basic; BFF dikenali dari klaim `aud` token portal web, karena token itu hanya dipegang server BFF.
-- **Satu route untuk satu BFF.** Bila route hanya boleh dipanggil BFF tertentu, plugin `acl` membatasinya ke consumer tersebut. Kredensial yang tidak ada atau salah ditolak Kong (HTTP 401), dan consumer di luar `acl` ditolak Kong (HTTP 403), dengan body bawaan Kong. Penolakan ini hanya dialami BFF yang salah konfigurasi, bukan pengguna akhir.
-- **Route bersama dengan client lain.** Bila route yang sama juga dipanggil client tanpa kredensial (mis. aplikasi mobile), `basic-auth` dikonfigurasi dengan consumer `anonymous`, sehingga request tanpa kredensial tetap diteruskan sebagai anonim.
+- **Route khusus satu BFF.** Sebagian route hanya boleh dipanggil satu BFF, mis. `/auth/login` hanya untuk `corporate-portal-bff`. Setiap consumer BFF dimasukkan ke grup `acl` tersendiri, dan plugin `acl` di route tersebut hanya mengizinkan grup BFF yang dituju. Kredensial yang tidak ada atau salah ditolak `basic-auth` (HTTP 401), dan consumer di luar grup itu ditolak `acl` (HTTP 403). Kedua penolakan memakai body bawaan Kong, bukan format §7, karena penyebabnya konfigurasi BFF yang salah, bukan kesalahan pengguna akhir.
+- **Route bersama dengan client lain.** Aplikasi mobile tidak diberi kredensial client, karena secret bersama yang dibagikan ke semua instalasi aplikasi tidak dapat dirahasiakan (public client). Bila route yang sama dipanggil BFF dan aplikasi mobile, `basic-auth` dikonfigurasi dengan consumer `anonymous`, sehingga request tanpa kredensial diteruskan sebagai anonim. Request dengan kredensial yang salah juga diteruskan sebagai anonim, bukan ditolak; karena itu service wajib menolak request anonim untuk sesi atau token milik portal web.
 - **Identitas client diteruskan Kong.** Setelah kredensial diverifikasi, Kong meneruskan `X-Consumer-Username` (dan `X-Anonymous-Consumer: true` untuk anonim). Service membaca header ini hanya di route yang memakai `basic-auth`, karena di route itu Kong selalu menimpa nilai kiriman client. Identitas ini menentukan realm, klaim `aud`, dan kebijakan sesi (PRD Autentikasi FR-LOGIN-001a). Nilai di body request tidak pernah dipakai untuk menentukannya.
 
 # 6. Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
@@ -193,7 +167,7 @@ BFF adalah OAuth confidential client: berjalan di server, sehingga aman menyimpa
 API Gateway (Kong) memvalidasi Access Token pada setiap request (verifikasi JWT dan daftar pencabutan `jti`, atau introspeksi; lihat PRD Autentikasi FR-TOKEN-002, FR-TOKEN-005, FR-TOKEN-006), lalu meneruskan klaimnya ke service di belakangnya dalam satu header `X-Authenticated-User` berisi JSON. Header ini adalah sumber identitas pengguna bagi service domain: service tidak memverifikasi JWT sendiri (PRD Autentikasi §16.3) dan tidak memanggil Authentication untuk mengambil konteks sesi.
 
 ```
-X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"scope":"read:payments write:payments"}
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
 ```
 
 | Field | Sumber klaim | Keterangan |
@@ -205,9 +179,9 @@ X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_a
 | `aud` | `aud` | Array string; audiens token, dipakai untuk membatasi endpoint per portal |
 | `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
 | `amr` | `amr` | Array string, nilai RFC 8176 (PRD Autentikasi FR-TOKEN-001) |
-| `scope` | `scope` | Dipisah spasi |
+| `roles` | `roles` | Array string; peran pengguna dari Authorization. Kosong (`[]`) bila tidak ada peran |
 
-Seluruh nilai bertipe string (kecuali `aud` dan `amr`, array string), sesuai konvensi kontrak §7. Field yang kosong diisi `""`, bukan dihilangkan.
+Seluruh nilai bertipe string (kecuali `aud`, `amr`, dan `roles`, array string), sesuai konvensi kontrak §7. Field yang kosong diisi `""` (atau `[]` untuk array), bukan dihilangkan.
 
 Ketentuan:
 1. **Header dari client dibuang.** Kong menghapus `X-Authenticated-User` yang dikirim client sebelum menambahkan nilainya sendiri. Request ke endpoint yang mensyaratkan token, tetapi tokennya tidak valid, ditolak di Kong dan tidak diteruskan. Header dibuat oleh langkah custom Kong (`pre-function` atau plugin Lua kecil), karena plugin bawaan Kong OSS tidak membentuk JSON ini. Langkah yang sama juga menentukan `X-Client-IP`: dipercaya dari BFF bila `aud` token adalah portal web, selain itu diisi IP koneksi (PRD Autentikasi §16.9).
@@ -234,17 +208,17 @@ Galat mengikuti RFC 7807, tanpa field `status`. Contoh error bisnis (HTTP 200):
 
 ```json
 {
-  "type": "https://auth.bank.com/errors/ERR-LOGIN-001",
-  "title": "Invalid Credentials",
-  "detail": "The provided credentials are incorrect.",
-  "instance": "/api/v1/auth/login",
   "code": "ERR-LOGIN-001",
   "code_client": "02",
-  "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890"
+  "detail": "The provided credentials are incorrect.",
+  "instance": "/api/v1/auth/login",
+  "title": "Invalid Credentials",
+  "trace_id": "a3f9b2c1-1234-5678-abcd-ef1234567890",
+  "type": "https://auth.bank.com/errors/ERR-LOGIN-001"
 }
 ```
 
-`type` adalah URL dasar ditambah `code` (`about:blank` bila URL dasar tidak dikonfigurasi); `title` dan `detail` berasal dari katalog kode respons (§7.4); `instance` adalah path request; `trace_id` berasal dari trace OpenTelemetry aktif atau header `X-Request-Id` dan dihilangkan bila keduanya tidak ada. Data tambahan error dirender di dalam objek `data`; `data` dihilangkan bila error tidak membawa data tambahan.
+`type` adalah URL dasar ditambah `code` (`about:blank` bila URL dasar tidak dikonfigurasi); `title` dan `detail` berasal dari katalog kode respons (§7.4); `instance` adalah path request; `trace_id` berasal dari trace OpenTelemetry aktif atau header `X-Request-Id` dan dihilangkan bila keduanya tidak ada. Data tambahan error dirender di dalam objek `data`; `data` dihilangkan bila error tidak membawa data tambahan. `type` hanya pengenal jenis error: URL-nya tidak dijamin dapat dibuka, dan client membedakan error lewat `code`.
 
 ## 7.3 Respons Sukses
 
@@ -268,11 +242,11 @@ Galat mengikuti RFC 7807, tanpa field `status`. Contoh error bisnis (HTTP 200):
 |---|---|---|---|
 | 1 | `rc_feature` | `rc` dan `type` (fitur, mis. `"POST /api/v1/auth/login"`) | `rc`, `type`, `title`, `description` |
 | 2 | `rc_general` | `rc` | `rc`, `title`, `description` |
-| 3 | – | – | Pesan bawaan yang menyebut kode, agar respons selalu terbentuk |
+| 3 | – | – | Pesan fallback tetap, agar respons selalu terbentuk |
 
 - `rc` adalah kode bisnis (mis. `ERR-LOGIN-001`) atau kode sukses `00`. Resolusi dicoba di `rc_feature` lebih dulu; bila tidak ada, jatuh ke `rc_general`.
+- Bila `rc` tidak ada di kedua tabel, dipakai pesan fallback: `title` "Terjadi Kesalahan" dan `detail` "Kami belum dapat memproses permintaan Anda. Silakan coba beberapa saat lagi. Jika masih terjadi, hubungi layanan bantuan." Field `code` tetap berisi kode aslinya. Khusus kode sukses `00`, fallback-nya `title` "Berhasil" dan `detail` "Permintaan Anda berhasil diproses."
 - Hasil (termasuk "tidak ditemukan") di-cache di memori selama 10 menit (dapat dikonfigurasi). Kegagalan query dicatat di log, diperlakukan sebagai "tidak ditemukan" pada langkah itu, dan tidak di-cache.
-- Kode yang disamarkan (di-mask) ke client tetap dicatat dengan kode aslinya di log.
 
 ## 7.5 Kode Umum
 
