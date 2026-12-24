@@ -707,7 +707,7 @@ Login rules with an initial password:
 ## 8.6 Token Management
 
 **FR-TOKEN-001: Access Token Structure**
-JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `scope`, `corporate_id`. The `amr` claim (RFC 8176) lists the authentication methods used in the session: password → `pwd`, `TOTP` → `otp`, `SMS_OTP` (SMS or WhatsApp channel) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, recovery code → `otp`, plus `mfa` when more than one factor was used. It is taken from the session, so it stays the same after a refresh. Client credentials tokens (FR-TOKEN-008) have an empty `amr` (`[]`).
+JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. The `amr` claim (RFC 8176) lists the authentication methods used in the session: password → `pwd`, `TOTP` → `otp`, `SMS_OTP` (SMS or WhatsApp channel) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, recovery code → `otp`, plus `mfa` when more than one factor was used. It is taken from the session, so it stays the same after a refresh. Client credentials tokens (FR-TOKEN-008) have an empty `amr` (`[]`). The `roles` claim (string array) is taken from Authorization every time an Access Token is issued, including on refresh; its use is limited by §16.3.
 
 `expires_in` in the response is computed as `exp - iat` (seconds), not a constant 900, so the client's proactive refresh schedule (FR-SESSION-005) follows the real lifetime. If `absolute_expires_at - iat` is below the minimum remaining threshold (FR-SESSION-002), no token is issued.
 
@@ -722,6 +722,7 @@ Opaque, cryptographically random (minimum 32 bytes). Store only SHA-256 hash ser
 **FR-TOKEN-004: Refresh Token Rotation**
 On exchange: validate token, validate session, mark old token `USED`, generate new token, issue new Access Token.
 **Client identity:** for the web portals, taken from `X-Consumer-Username`, the same as at login (FR-LOGIN-001a), not from the request body. An anonymous request (`X-Anonymous-Consumer: true`) is Mobile Approval, which sends `client_id`, subject to BR-013.
+**Client matching:** before the token status is checked, the client identity is matched against the `client_id` stored on the Refresh Token. An anonymous request is always treated as `mobile-approval`, whatever `client_id` it sends. An anonymous request for a web portal token, or a BFF request for another client's token, is rejected with `ERR-TOKEN-001` without exchanging the token or changing the token or session status; the event is recorded in the security log.
 **Reuse detection:** If a `USED` token is submitted, revoke entire token family and associated session. Emit `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Token Revocation**
@@ -742,7 +743,7 @@ API clients are registered and their lifecycle managed by Identity (Identity PRD
 - **No maker-signer:** issuing and rotating a secret takes a single corporate admin, because the client's registration already went through maker-signer in Identity and the secret is only visible to the admin who issues it.
 - **Secret issuance:** a corporate admin calls `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Requirements: an AAL2 token, the client belongs to the caller's corporate and is ACTIVE, and the `auth.client.secret.issue` permission from Authorization (checked directly, uncached). The server generates a random 32-byte secret, stores its SHA-256 hash (the secret has high entropy, so slow hashing is unnecessary), and returns the secret once in the response. The secret cannot be read again and is never sent by email, Notification, or Kafka.
 - **Rotation:** calling the same endpoint when a secret already exists produces a new secret; the old secret stays valid for 24 hours (configurable) and is then revoked. At most two active secrets per client.
-- **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `scope` from Authorization, 15-minute lifetime, no Refresh Token.
+- **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `roles` from Authorization, 15-minute lifetime, no Refresh Token.
 - Emits `ClientSecretIssued` / `ClientSecretRotated` (without the secret). Suspension and deactivation follow FR-SESSION-007.
 
 ## 8.7 Business Rules
@@ -1143,8 +1144,10 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
 **Response 200:** Standard success response with `data` holding the full access token response (same as `/auth/login` with `authentication_result` `COMPLETED`) and `aal: "AAL2"`.
 **Response 200 (code: ERR-MFA-001):** Invalid MFA code.
 **Response 200 (code: ERR-MFA-002):** MFA code already used.
-**Response 200 (code: ERR-LOGIN-004):** MFA session token invalid.
+**Response 200 (code: ERR-LOGIN-004):** MFA session token invalid, or sent by a different client than the one used at login.
 **Response 200 (code: ERR-MFA-004):** MFA session expired.
+
+**Caller verification:** the client identity is stored in the MFA session state at login and matched before the code is checked. An anonymous request (Mobile Approval) for a web portal MFA session, or a BFF request for another client's MFA session, is rejected with `ERR-LOGIN-004` without checking the code or changing the MFA session state; the event is recorded in the security log.
 
 ### POST /api/v1/auth/logout
 
@@ -1160,7 +1163,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
 **Request (from Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Standard success response with `data` holding the new access token + new refresh token.
 **Response 200 (code: ERR-TOKEN-003, reuse detected):** All sessions revoked; error message indicates security anomaly; `code_client: "05"` (client must clear session and redirect to login).
-**Response 200 (code: ERR-TOKEN-001/ERR-TOKEN-002):** Refresh token invalid, expired, or revoked; `code_client: "05"`.
+**Response 200 (code: ERR-TOKEN-001/ERR-TOKEN-002):** Refresh token invalid, expired, revoked, or belonging to another client (`ERR-TOKEN-001`, FR-TOKEN-004); `code_client: "05"`.
 
 ### POST /api/v1/auth/token/revoke (RFC 7009)
 
@@ -1192,7 +1195,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
     "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
     "corporate_id": "corp_abc123...",
-    "scope": "read:payments write:payments"
+    "roles": ["payment_maker"]
   }
 }
 ```
@@ -1271,7 +1274,7 @@ Force logout: revokes all sessions for given identity_id.
 Only through the public API Gateway (FR-TOKEN-008).
 **Header:** `Authorization: Basic <client_id:client_secret>`
 **Request:** `{ "grant_type": "client_credentials" }`
-**Response 200:** `data` contains `access_token`, `token_type` (`Bearer`), `expires_in`, `scope`.
+**Response 200:** `data` contains `access_token`, `token_type` (`Bearer`), `expires_in`, `scope` (the standard OAuth field; holds the token's `roles`, space-separated).
 **Response 200 (code: ERR-CLIENT-001):** Unknown client, inactive client, or wrong secret (not distinguished).
 **Response 200 (code: ERR-CLIENT-002):** Source IP not in the allowed list.
 
@@ -2054,14 +2057,15 @@ sequenceDiagram
     CR-->>AS: Valid
     AS->>MFA: Check active MFA factors
     MFA-->>AS: TOTP factor active
-    AS->>RD: Store MFA session state (TTL=10min)
+    AS->>RD: Store MFA session state + client identity (TTL=10min)
     AS-->>BFF: 200 {MFA_REQUIRED, mfa_session_token}
     BFF-->>U: Prompt for TOTP code
 
     U->>BFF: MFA {mfa_session_token, TOTP, code}
     BFF->>AS: POST /auth/mfa/verify through Kong (BFF client credentials, X-Client-IP)
     AS->>RD: Retrieve MFA session state
-    RD-->>AS: Valid (identity_id, factor_id)
+    RD-->>AS: Valid (identity_id, factor_id, client)
+    AS->>AS: Match calling client with MFA session client (mismatch: ERR-LOGIN-004)
     AS->>MFA: Get TOTP factor secret
     MFA-->>AS: Encrypted secret
     AS->>AS: Decrypt, compute expected TOTP codes (±1 window)
@@ -2129,6 +2133,7 @@ sequenceDiagram
     AS->>AS: Hash submitted token (SHA-256)
     AS->>SD: Find RefreshToken by hash
     SD-->>AS: RefreshToken record
+    AS->>AS: Match calling client with token client_id (mismatch: ERR-TOKEN-001)
 
     alt Token is USED (reuse detected)
         AS->>SD: Mark family as COMPROMISED, revoke all tokens
@@ -2296,7 +2301,7 @@ sequenceDiagram
     participant NF as Notification Context
 
     A->>AP: DELETE /auth/sessions {identity_id} [Bearer Admin AT]
-    AP->>AS: Forward (admin scope verified)
+    AP->>AS: Forward (admin role verified)
     AS->>SD: Load all ACTIVE sessions for identity_id
     loop For each active session
         AS->>SD: Revoke session (ADMIN_FORCE_LOGOUT)
@@ -2358,7 +2363,9 @@ To simplify early operations (no keypair, JWKS, or Vault Transit management), Ph
 
 **ES256 (ECDSA P-256) is an acceptable alternative** with shorter signatures and equivalent security. RS256 recommended initially for broader library support.
 
-**Token Size:** Minimize claims. No user profile data, roles, or permissions in Access Tokens. Resource servers use `identity_id` to query their own authorization data.
+**Token Size:** Minimize claims. Access Tokens carry only role names (`roles`), with no user profile data or detailed permissions. Resource servers use `identity_id` to query more detailed authorization data.
+
+**Limits of the `roles` claim:** a revoked role is still carried by an old Access Token until that token expires (15 minutes at most). `roles` is therefore used only for initial filtering; sensitive actions such as maker-signer must be checked directly with Authorization.
 
 ## 16.4 Refresh Token Rotation & Reuse Detection
 
@@ -2473,11 +2480,11 @@ Phase 1: static rules. Phase 2: ML-based risk scoring from Fraud Context.
 - Access Tokens validated on every request — no persistent "logged-in" state at resource servers
 - Token introspection available for services needing real-time revocation awareness
 - Network policies restrict which services can call Authentication Module
-- Admin endpoints require elevated scope claims in Access Token, not just network proximity
+- Admin endpoints require an admin role in the Access Token's `roles` claim, not just network proximity
 
 ## 16.13 User Context from the API Gateway (`X-Authenticated-User`)
 
-The `X-Authenticated-User` header contract (fields, trust rules, and propagation between services) follows §6 of the Platform Conventions. Its contents come from this module's Access Token claims (FR-TOKEN-001), including `amr`.
+The `X-Authenticated-User` header contract (fields, trust rules, and propagation between services) follows §6 of the Platform Conventions. Its contents come from this module's Access Token claims (FR-TOKEN-001), including `amr` and `roles`.
 
 ## 16.14 Security Decision Summary
 

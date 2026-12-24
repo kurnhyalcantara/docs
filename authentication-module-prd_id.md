@@ -706,7 +706,7 @@ Aturan login dengan kata sandi awal:
 ## 8.6 Manajemen Token
 
 **FR-TOKEN-001: Struktur Access Token**
-JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `scope`, `corporate_id`. Klaim `amr` (RFC 8176) berisi metode autentikasi yang dipakai pada sesi: kata sandi → `pwd`, `TOTP` → `otp`, `SMS_OTP` (kanal SMS maupun WhatsApp) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, kode pemulihan → `otp`, ditambah `mfa` bila lebih dari satu faktor dipakai. Nilainya diambil dari sesi, sehingga tetap sama setelah refresh. Token client credentials (FR-TOKEN-008) memiliki `amr` kosong (`[]`).
+JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. Klaim `amr` (RFC 8176) berisi metode autentikasi yang dipakai pada sesi: kata sandi → `pwd`, `TOTP` → `otp`, `SMS_OTP` (kanal SMS maupun WhatsApp) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, kode pemulihan → `otp`, ditambah `mfa` bila lebih dari satu faktor dipakai. Nilainya diambil dari sesi, sehingga tetap sama setelah refresh. Token client credentials (FR-TOKEN-008) memiliki `amr` kosong (`[]`). Klaim `roles` (array string) diambil dari Authorization setiap kali Access Token diterbitkan, termasuk saat refresh; penggunaannya dibatasi §16.3.
 
 `expires_in` pada response dihitung dari `exp - iat` (detik), bukan konstanta 900, agar jadwal refresh proaktif client (FR-SESSION-005) mengikuti masa berlaku yang sebenarnya. Bila `absolute_expires_at - iat` di bawah ambang sisa minimum (FR-SESSION-002), token tidak diterbitkan.
 
@@ -721,6 +721,7 @@ Opak, acak kriptografis (minimum 32 byte). Hanya hash SHA-256 yang disimpan di s
 **FR-TOKEN-004: Rotasi Refresh Token**
 Saat penukaran: validasi token, validasi sesi, tandai token lama sebagai `USED`, bangkitkan token baru, terbitkan Access Token baru.
 **Identitas client:** untuk portal web, diambil dari `X-Consumer-Username` seperti saat login (FR-LOGIN-001a), bukan dari body request. Request anonim (`X-Anonymous-Consumer: true`) adalah Mobile Approval, yang mengirim `client_id`, dengan batasan BR-013.
+**Pencocokan client:** sebelum status token diperiksa, identitas client dicocokkan dengan `client_id` yang tersimpan pada Refresh Token. Request anonim selalu dianggap `mobile-approval`, apa pun `client_id` yang dikirim. Request anonim untuk token portal web, atau request BFF untuk token milik client lain, ditolak dengan `ERR-TOKEN-001` tanpa menukar token maupun mengubah status token dan sesi; kejadiannya dicatat di log keamanan.
 **Deteksi penggunaan ulang:** Jika token berstatus `USED` dikirimkan, cabut seluruh token family dan sesi terkait. Memancarkan `RefreshTokenFamilyCompromised`.
 
 **FR-TOKEN-005: Pencabutan Token**
@@ -741,7 +742,7 @@ API client didaftarkan dan dikelola siklus hidupnya oleh Identity (PRD Identity 
 - **Tanpa maker-signer:** penerbitan dan rotasi secret cukup oleh satu admin korporasi, karena pendaftaran client-nya sudah melalui maker-signer di Identity dan secret hanya terlihat oleh admin yang menerbitkannya.
 - **Penerbitan secret:** admin korporasi memanggil `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Syarat: token AAL2, client milik korporasi pemanggil dan berstatus ACTIVE, serta izin `auth.client.secret.issue` dari Authorization (diperiksa langsung, tanpa cache). Server membangkitkan secret 32 byte acak, menyimpan hash SHA-256-nya (secret berentropi tinggi, sehingga hashing lambat tidak diperlukan), dan mengembalikan secret sekali di respons. Secret tidak dapat dibaca ulang dan tidak pernah dikirim lewat email, Notification, atau Kafka.
 - **Rotasi:** memanggil endpoint yang sama saat secret sudah ada menghasilkan secret baru; secret lama tetap berlaku 24 jam (dapat dikonfigurasi) lalu dicabut. Maksimal dua secret aktif per client.
-- **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `scope` dari Authorization, masa berlaku 15 menit, tanpa Refresh Token.
+- **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `roles` dari Authorization, masa berlaku 15 menit, tanpa Refresh Token.
 - Memancarkan `ClientSecretIssued` / `ClientSecretRotated` (tanpa secret). Suspensi dan penonaktifan mengikuti FR-SESSION-007.
 
 ## 8.7 Aturan Bisnis
@@ -1142,8 +1143,10 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 **Response 200:** Respons sukses standar dengan `data` berisi access token penuh (sama seperti `/auth/login` dengan `authentication_result` `COMPLETED`) dan `aal: "AAL2"`.
 **Response 200 (code: ERR-MFA-001):** Kode MFA tidak valid.
 **Response 200 (code: ERR-MFA-002):** Kode MFA sudah pernah dipakai.
-**Response 200 (code: ERR-LOGIN-004):** MFA session token tidak valid.
+**Response 200 (code: ERR-LOGIN-004):** MFA session token tidak valid, atau dikirim oleh client yang berbeda dari client saat login.
 **Response 200 (code: ERR-MFA-004):** MFA session sudah kedaluwarsa.
+
+**Verifikasi caller:** identitas client disimpan di state sesi MFA saat login dan dicocokkan sebelum kode diperiksa. Request anonim (Mobile Approval) untuk sesi MFA portal web, atau request BFF untuk sesi MFA milik client lain, ditolak dengan `ERR-LOGIN-004` tanpa memeriksa kode maupun mengubah state sesi MFA; kejadiannya dicatat di log keamanan.
 
 ### POST /api/v1/auth/logout
 
@@ -1159,7 +1162,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 **Request (dari Mobile Approval):** `{ "refresh_token": "...", "client_id": "mobile-approval" }`
 **Response 200:** Respons sukses standar dengan `data` berisi access token baru + refresh token baru.
 **Response 200 (code: ERR-TOKEN-003, penggunaan ulang terdeteksi):** Seluruh sesi dicabut; pesan galat menunjukkan adanya anomali keamanan; `code_client: "05"` (klien wajib membersihkan sesi dan redirect ke login).
-**Response 200 (code: ERR-TOKEN-001/ERR-TOKEN-002):** Refresh token tidak valid, kedaluwarsa, atau sudah dicabut; `code_client: "05"`.
+**Response 200 (code: ERR-TOKEN-001/ERR-TOKEN-002):** Refresh token tidak valid, kedaluwarsa, sudah dicabut, atau milik client lain (`ERR-TOKEN-001`, FR-TOKEN-004); `code_client: "05"`.
 
 ### POST /api/v1/auth/token/revoke (RFC 7009)
 
@@ -1191,7 +1194,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
     "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
     "corporate_id": "corp_abc123...",
-    "scope": "read:payments write:payments"
+    "roles": ["payment_maker"]
   }
 }
 ```
@@ -1270,7 +1273,7 @@ Force logout: mencabut seluruh sesi untuk identity_id tertentu.
 Hanya melalui API Gateway publik (FR-TOKEN-008).
 **Header:** `Authorization: Basic <client_id:client_secret>`
 **Request:** `{ "grant_type": "client_credentials" }`
-**Response 200:** `data` berisi `access_token`, `token_type` (`Bearer`), `expires_in`, `scope`.
+**Response 200:** `data` berisi `access_token`, `token_type` (`Bearer`), `expires_in`, `scope` (field standar OAuth; berisi `roles` token, dipisah spasi).
 **Response 200 (code: ERR-CLIENT-001):** Client tidak dikenal, tidak aktif, atau secret salah (tidak dibedakan).
 **Response 200 (code: ERR-CLIENT-002):** IP sumber tidak termasuk daftar yang diizinkan.
 
@@ -2053,14 +2056,15 @@ sequenceDiagram
     CR-->>AS: Valid
     AS->>MFA: Periksa faktor MFA aktif
     MFA-->>AS: Faktor TOTP aktif
-    AS->>RD: Simpan state sesi MFA (TTL=10 menit)
+    AS->>RD: Simpan state sesi MFA + identitas client (TTL=10 menit)
     AS-->>BFF: 200 {MFA_REQUIRED, mfa_session_token}
     BFF-->>U: Minta kode TOTP
 
     U->>BFF: MFA {mfa_session_token, TOTP, code}
     BFF->>AS: POST /auth/mfa/verify lewat Kong (kredensial client BFF, X-Client-IP)
     AS->>RD: Ambil state sesi MFA
-    RD-->>AS: Valid (identity_id, factor_id)
+    RD-->>AS: Valid (identity_id, factor_id, client)
+    AS->>AS: Cocokkan client pemanggil dengan client sesi MFA (tidak cocok: ERR-LOGIN-004)
     AS->>MFA: Ambil secret faktor TOTP
     MFA-->>AS: Secret terenkripsi
     AS->>AS: Dekripsi, hitung kode TOTP yang diharapkan (jendela ±1)
@@ -2128,6 +2132,7 @@ sequenceDiagram
     AS->>AS: Hash token yang dikirim (SHA-256)
     AS->>SD: Cari RefreshToken berdasarkan hash
     SD-->>AS: Catatan RefreshToken
+    AS->>AS: Cocokkan client pemanggil dengan client_id token (tidak cocok: ERR-TOKEN-001)
 
     alt Token berstatus USED (penggunaan ulang terdeteksi)
         AS->>SD: Tandai family sebagai COMPROMISED, cabut semua token
@@ -2295,7 +2300,7 @@ sequenceDiagram
     participant NF as Notification Context
 
     A->>AP: DELETE /auth/sessions {identity_id} [Bearer Admin AT]
-    AP->>AS: Teruskan (scope admin telah diverifikasi)
+    AP->>AS: Teruskan (peran admin telah diverifikasi)
     AS->>SD: Muat seluruh sesi ACTIVE untuk identity_id
     loop Untuk setiap sesi aktif
         AS->>SD: Cabut sesi (ADMIN_FORCE_LOGOUT)
@@ -2357,7 +2362,9 @@ Untuk menyederhanakan operasional awal (tanpa pengelolaan keypair, JWKS, dan Vau
 
 **ES256 (ECDSA P-256) merupakan alternatif yang dapat diterima** dengan tanda tangan lebih pendek dan tingkat keamanan setara. RS256 direkomendasikan pada tahap awal karena dukungan pustaka yang lebih luas.
 
-**Ukuran Token:** Minimalkan klaim. Tidak ada data profil pengguna, peran, atau izin di dalam Access Token. Resource server menggunakan `identity_id` untuk melakukan kueri terhadap data otorisasi miliknya sendiri.
+**Ukuran Token:** Minimalkan klaim. Access Token hanya memuat nama peran (`roles`), tanpa data profil pengguna maupun izin rinci. Resource server menggunakan `identity_id` untuk melakukan kueri terhadap data otorisasi yang lebih rinci.
+
+**Batasan klaim `roles`:** peran yang dicabut masih terbawa di Access Token lama hingga token itu kedaluwarsa (maksimal 15 menit). Karena itu `roles` hanya dipakai untuk penyaringan awal; aksi sensitif seperti maker-signer wajib diperiksa langsung ke Authorization.
 
 ## 16.4 Rotasi Refresh Token & Deteksi Penggunaan Ulang
 
@@ -2472,11 +2479,11 @@ Fase 1: aturan statis. Fase 2: penilaian risiko berbasis ML dari Fraud Context.
 - Access Token divalidasi pada setiap permintaan — tidak ada state "sudah login" yang persisten di resource server
 - Introspeksi token tersedia bagi layanan yang membutuhkan kesadaran pencabutan secara real-time
 - Kebijakan jaringan membatasi layanan mana yang boleh memanggil Modul Autentikasi
-- Endpoint admin mensyaratkan klaim scope yang lebih tinggi di dalam Access Token, bukan sekadar kedekatan jaringan
+- Endpoint admin mensyaratkan peran admin pada klaim `roles` di dalam Access Token, bukan sekadar kedekatan jaringan
 
 ## 16.13 Konteks Pengguna dari API Gateway (`X-Authenticated-User`)
 
-Kontrak header `X-Authenticated-User` (field, aturan kepercayaan, dan propagasi antar service) mengikuti §6 Konvensi Platform. Isinya berasal dari klaim Access Token modul ini (FR-TOKEN-001), termasuk `amr`.
+Kontrak header `X-Authenticated-User` (field, aturan kepercayaan, dan propagasi antar service) mengikuti §6 Konvensi Platform. Isinya berasal dari klaim Access Token modul ini (FR-TOKEN-001), termasuk `amr` dan `roles`.
 
 ## 16.14 Ringkasan Keputusan Keamanan
 
