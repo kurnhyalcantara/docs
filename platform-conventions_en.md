@@ -262,7 +262,7 @@ Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) 
 
 # 8. gRPC and Stream Error Handling
 
-- **Error code parity** — use cases return business-coded errors (`code`, `code_client`, and extra data). The `AppError` interceptor maps them to standard gRPC status codes (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, etc.) and carries `code`, `code_client`, and extra data in `google.rpc.ErrorInfo` (`reason` and `metadata`). Human-readable text (`title`, `detail`) is not sent over gRPC: at the REST edge both are resolved from the response code catalog (§7.4).
+- **Error code parity** — use cases return business-coded errors (`code`, `code_client`, and extra data). The `AppError` interceptor maps them to standard gRPC status codes (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `NOT_FOUND`, `ALREADY_EXISTS`, `INTERNAL`) and attaches `google.rpc.ErrorInfo`: `reason` holds `code`, while `metadata` holds `code_client`, `feature` (the full gRPC method name), and extra data. The status code determines the error category and is used for metrics and retries; callers base business decisions on `code`. Human-readable text (`title`, `detail`) is not sent over gRPC: at the REST edge both are resolved from the response code catalog (§7.4).
 - **Success without a code** — gRPC messages carry only the payload; `err == nil` means success.
 - **Caller side** — outbound gRPC connections use the `ClientAppError` interceptor (`kingler`), so upstream errors arrive as the same `apperror`: business errors keep their `code`, `code_client`, and extra data, while transport failures and upstream system errors become `ERR-SYSTEM-001`. The calling adapter decides explicitly whether to pass the upstream code to its own client or map it to its own code; catalog lookup always uses the calling service's own feature.
 - **Stream management** — every stream must have a maximum lifetime (max connection age), keepalive, and a limit on concurrent streams per caller, so long-lived streams neither block container restarts nor exhaust resources.
@@ -271,6 +271,8 @@ Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) 
 # 9. Domain Events: Outbox and Inbox
 
 ## 9.1 Outbox
+
+Each service owns its `outbox` table in its own database, including its migration and relay; `kingler` only provides the standard schema and the relay code. Other services must not access this table and receive events only through Kafka.
 
 1. Domain events are written to the `outbox` table in the same database transaction as the aggregate state change.
 2. A background relay reads the outbox and publishes to Kafka.
@@ -310,7 +312,7 @@ Kafka guarantees ordering only within a partition, and the partition is chosen f
 
 ## 9.4 Inbox (Idempotent Consumers)
 
-Because the same event may be delivered more than once, every consumer must be idempotent. Consumers use `kingler/pkg/platform/inbox`: the `processed_events` table records each processed `event_id`, and an event with an `event_id` already seen is ignored.
+Because the same event may be delivered more than once, every consumer must be idempotent. Consumers use `kingler/pkg/platform/inbox`: the `processed_events` table records each processed `event_id`, and an event with an `event_id` already seen is ignored. The `processed_events` table lives in the consumer service's database.
 
 ## 9.5 Event Envelope
 

@@ -262,7 +262,7 @@ Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan
 
 # 8. Penanganan Galat gRPC dan Stream
 
-- **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`, `INTERNAL`, dst.) dan membawa `code`, `code_client`, serta data tambahan di `google.rpc.ErrorInfo` (`reason` dan `metadata`). Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons (§7.4).
+- **Paritas kode galat** — use case mengembalikan error berkode bisnis (`code`, `code_client`, dan data tambahan). Interceptor `AppError` memetakannya ke gRPC status code standar (`INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `NOT_FOUND`, `ALREADY_EXISTS`, `INTERNAL`) dan melampirkan `google.rpc.ErrorInfo`: `reason` berisi `code`, sedangkan `metadata` berisi `code_client`, `feature` (nama lengkap method gRPC), dan data tambahan. Status code menentukan kategori error serta dipakai untuk metrik dan retry; keputusan bisnis pemanggil memakai `code`. Teks manusiawi (`title`, `detail`) tidak dikirim lewat gRPC: di tepi REST keduanya di-resolve dari katalog kode respons (§7.4).
 - **Sukses tanpa kode** — message gRPC hanya memuat payload; `err == nil` berarti sukses.
 - **Sisi pemanggil** — koneksi gRPC keluar dipasangi interceptor `ClientAppError` (`kingler`), sehingga error upstream diterima sebagai `apperror` yang sama: error bisnis tetap membawa `code`, `code_client`, dan data tambahannya, sedangkan kegagalan transport dan error sistem upstream menjadi `ERR-SYSTEM-001`. Adapter pemanggil memutuskan secara eksplisit apakah meneruskan kode upstream ke kliennya atau memetakannya ke kode sendiri; cakupan lookup katalog selalu memakai fitur milik service pemanggil.
 - **Pengelolaan stream** — setiap stream wajib memiliki batas umur (max connection age), keepalive, dan batas jumlah stream konkuren per pemanggil, agar stream berumur panjang tidak menghalangi restart container maupun menghabiskan resource.
@@ -271,6 +271,8 @@ Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan
 # 9. Domain Event: Outbox dan Inbox
 
 ## 9.1 Outbox
+
+Setiap service memiliki tabel `outbox` sendiri di basis datanya, termasuk migrasi dan relay-nya; `kingler` hanya menyediakan skema standar dan kode relay. Service lain tidak boleh mengakses tabel ini dan hanya menerima event lewat Kafka.
 
 1. Domain event ditulis ke tabel `outbox` dalam transaksi basis data yang sama dengan perubahan state aggregate.
 2. Proses relay latar belakang membaca outbox dan mempublikasikan ke Kafka.
@@ -310,7 +312,7 @@ Kafka hanya menjamin urutan di dalam satu partisi, dan partisi dipilih dari hash
 
 ## 9.4 Inbox (Consumer Idempoten)
 
-Karena event yang sama dapat terkirim lebih dari sekali, setiap consumer wajib idempoten. Consumer memakai `kingler/pkg/platform/inbox`: tabel `processed_events` mencatat `event_id` yang sudah diproses, dan event dengan `event_id` yang sama diabaikan.
+Karena event yang sama dapat terkirim lebih dari sekali, setiap consumer wajib idempoten. Consumer memakai `kingler/pkg/platform/inbox`: tabel `processed_events` mencatat `event_id` yang sudah diproses, dan event dengan `event_id` yang sama diabaikan. Tabel `processed_events` berada di basis data service consumer.
 
 ## 9.5 Envelope Event
 
