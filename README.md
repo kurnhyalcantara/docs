@@ -11,6 +11,7 @@ Rancangan platform cash management untuk nasabah korporasi (corporate banking). 
 | Konvensi Platform Backend | Aturan bersama seluruh service: arsitektur, transport API, Kong, konteks pengguna, format respons, galat, dan domain event | [ID](cash-management-project/platform-conventions_id.md) · [EN](cash-management-project/platform-conventions_en.md) |
 | PRD Modul Autentikasi | Login, MFA, sesi, token, kata sandi, dan perangkat | [ID](cash-management-project/authentication-module-prd_id.md) · [EN](cash-management-project/authentication-module-prd_en.md) |
 | PRD Modul Identity | Pendaftaran dan siklus hidup identitas, kontak, serta persetujuan maker-signer | [ID](cash-management-project/identity-module-prd_id.md) · [EN](cash-management-project/identity-module-prd_en.md) |
+| PRD Modul Workflow | Kebijakan persetujuan transaksi per korporasi: approval matrix, peran Maker/Checker/Signer, versi konfigurasi, dan dual control administratif | [ID](cash-management-project/workflow-module-prd_id.md) · [EN](cash-management-project/workflow-module-prd_en.md) |
 
 Mulai dari Konvensi Platform, lalu baca PRD modul yang dibutuhkan. PRD hanya memuat hal yang khusus modulnya dan merujuk ke Konvensi Platform untuk sisanya.
 
