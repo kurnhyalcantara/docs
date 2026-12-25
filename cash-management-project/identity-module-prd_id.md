@@ -876,7 +876,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 # 10. Arsitektur
 
 ## 10.1 Gaya Arsitektur
-Mengikuti §2 Konvensi Platform: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, microservice yang dapat di-deploy secara independen, dengan lapisan `domain`, `usecase`, `repository`, dan `delivery` (termasuk `delivery/validator`).
+Mengikuti §2 Konvensi Platform: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, microservice yang dapat di-deploy secara independen, dengan lapisan `domain`, `usecase`, `repository`, dan `delivery`.
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐

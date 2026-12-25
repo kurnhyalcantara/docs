@@ -51,15 +51,14 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Setiap modul a
         ├── http/              # router chi, middleware HTTP, handler REST (ditulis manual)
         ├── grpc/              # service gRPC internal + service streaming
         ├── event/             # consumer Kafka, idempoten lewat inbox kingler
-        ├── dto/               # struktur input + aturan validasi
-        ├── validator/         # validasi input → error berkode bisnis
+        ├── dto/               # struktur input + aturan validasi (tag `validate`)
         └── mapper/            # DTO REST ↔ use case, Protobuf ↔ use case, payload event ↔ use case
 ```
 
 ## 2.3 Ketentuan Delivery
 
-1. **Delivery tipis** — `delivery/http`, `delivery/grpc`, dan `delivery/event` hanya memetakan request atau event ke input use case (lewat `delivery/validator` dan `mapper`) dan hasilnya kembali ke response. Tidak ada logika bisnis di delivery.
-2. **Validator hanya memeriksa bentuk input** — field wajib, panjang, format, dan enum. Aturan bisnis berada di `domain`.
+1. **Delivery tipis** — `delivery/http`, `delivery/grpc`, dan `delivery/event` hanya memetakan request atau event ke input use case (lewat validator `kingler` dan `mapper`) dan hasilnya kembali ke response. Tidak ada logika bisnis di delivery.
+2. **Validator hanya memeriksa bentuk input** — field wajib, panjang, format, dan enum. Aturan bisnis berada di `domain`. Validasi memakai `kingler/pkg/validator`, yang membaca tag `validate` di DTO dan menghasilkan `ERR-REQUEST-003`; service tidak menulis validator sendiri. Handler REST memanggil `httpapi.PreparingRequest`, yang membaca body JSON (`ERR-REQUEST-001` bila tidak terbaca) lalu memvalidasinya. Input tanpa body JSON, seperti request gRPC dan parameter path, divalidasi langsung dengan `validator.Validate`.
 
 ## 2.4 Statelessness
 
@@ -75,7 +74,7 @@ Seluruh container service bersifat stateless, sehingga dapat dijalankan lebih da
 | Protokol API (sekunder) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary antar service backend (bukan BFF) dan kebutuhan streaming (server, client, bidirectional); lihat §4 |
 | Tooling Kontrak | Buf (`buf lint`, `buf breaking`) | Linting dan deteksi breaking change pada kontrak `.proto` |
 | Repositori Kontrak | `probopass` (`github.com/kurnhyalcantara/probopass`) | Kontrak terpusat: `.proto` untuk gRPC beserta stub Go hasil generate |
-| Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC, router dan middleware HTTP, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, dan katalog kode respons `errcatalog` |
+| Pustaka Platform | `kingler` (`github.com/kurnhyalcantara/kingler`) | Inisialisasi platform bersama (logger, telemetry, server gRPC, router dan middleware HTTP, PostgreSQL, Redis, Kafka, outbox/inbox), model error `apperror`, validasi input `validator`, dan katalog kode respons `errcatalog` |
 | Basis Data | PostgreSQL 16 | Kepatuhan ACID, ekstensi enkripsi yang kuat |
 | Cache | Redis 7 | Cache dan penghitung berlatensi rendah |
 | Message Broker | Apache Kafka | Pengiriman domain event yang durabel dan terurut |
@@ -236,7 +235,7 @@ Galat mengikuti RFC 7807, tanpa field `status`. Contoh error bisnis (HTTP 200):
 
 ## 7.4 Katalog Kode Respons
 
-`title` dan `detail` tidak ditulis di kode: keduanya di-resolve dari tabel basis data service sendiri lewat `kingler/pkg/errcatalog`, yang menerima koneksi `database/sql` yang sudah terhubung. Nama tabel sama di semua service dan fitur:
+`title` dan `detail` tidak ditulis di kode: keduanya di-resolve dari tabel basis data service sendiri lewat `kingler/pkg/errcatalog`, yang menerima koneksi `database/sql` dan client Redis yang sudah terhubung. Nama tabel sama di semua service dan fitur:
 
 | Urutan | Tabel | Kunci | Kolom |
 |---|---|---|---|
@@ -246,7 +245,9 @@ Galat mengikuti RFC 7807, tanpa field `status`. Contoh error bisnis (HTTP 200):
 
 - `rc` adalah kode bisnis (mis. `ERR-LOGIN-001`) atau kode sukses `00`. Resolusi dicoba di `rc_feature` lebih dulu; bila tidak ada, jatuh ke `rc_general`.
 - Bila `rc` tidak ada di kedua tabel, dipakai pesan fallback: `title` "Terjadi Kesalahan" dan `detail` "Kami belum dapat memproses permintaan Anda. Silakan coba beberapa saat lagi. Jika masih terjadi, hubungi layanan bantuan." Field `code` tetap berisi kode aslinya. Khusus kode sukses `00`, fallback-nya `title` "Berhasil" dan `detail` "Permintaan Anda berhasil diproses."
-- Hasil (termasuk "tidak ditemukan") di-cache di memori selama 10 menit (dapat dikonfigurasi). Kegagalan query dicatat di log, diperlakukan sebagai "tidak ditemukan" pada langkah itu, dan tidak di-cache.
+- Hasil (termasuk "tidak ditemukan") di-cache di Redis selama 10 menit (dapat dikonfigurasi) dan dipakai bersama oleh semua instance service. Kegagalan query dicatat di log, diperlakukan sebagai "tidak ditemukan" pada langkah itu, dan tidak di-cache.
+- Seluruh cache katalog satu service disimpan di satu hash Redis dengan key `<service>:errcatalog` (mis. `temtem:errcatalog`), karena tiap service memiliki tabel katalognya sendiri. Setelah baris `rc_feature` atau `rc_general` diubah dan di-commit, key itu dihapus (`DEL <service>:errcatalog`) agar perubahan langsung berlaku di semua instance tanpa restart. Bila key tidak dihapus, perubahan berlaku paling lambat setelah masa cache habis.
+- Bila Redis tidak dapat dijangkau atau lambat merespons, katalog dibaca langsung dari basis data; respons tidak boleh gagal karena cache.
 
 ## 7.5 Kode Umum
 
@@ -256,7 +257,9 @@ Kode berikut berlaku di semua service dan wajib ada di `rc_general`:
 |---|---|
 | `00` | Sukses |
 | `ERR-SYSTEM-001` | Kegagalan sistem atau tak terduga |
-| `ERR-REQUEST-*` | Galat validasi request (field wajib, format, panjang); nomor kode ditetapkan di katalog bersama |
+| `ERR-REQUEST-001` | Body request tidak dapat dibaca (bukan JSON yang valid, tipe field salah, atau lebih dari 1 MB) |
+| `ERR-REQUEST-003` | Field tidak valid (wajib diisi, format, panjang, atau enum); `data` berisi nama field dan aturan yang dilanggar |
+| `ERR-REQUEST-*` lainnya | Galat validasi request lain; nomor kode ditetapkan di katalog bersama |
 
 Kode khusus modul memakai prefiks modulnya (mis. `ERR-LOGIN-*`, `ERR-IDN-*`) dan dicantumkan di PRD modul.
 

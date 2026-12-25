@@ -876,7 +876,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 # 10. Architecture
 
 ## 10.1 Architectural Style
-Follows §2 of the Platform Conventions: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, an independently deployable microservice, with `domain`, `usecase`, `repository`, and `delivery` (including `delivery/validator`) layers.
+Follows §2 of the Platform Conventions: Hexagonal Architecture (Ports and Adapters) + Clean Architecture, an independently deployable microservice, with `domain`, `usecase`, `repository`, and `delivery` layers.
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐

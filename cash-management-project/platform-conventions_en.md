@@ -51,15 +51,14 @@ Hexagonal Architecture (Ports and Adapters) + Clean Architecture. Each module is
         ├── http/              # chi router, HTTP middleware, REST handlers (handwritten)
         ├── grpc/              # internal gRPC services + streaming services
         ├── event/             # Kafka consumers, idempotent through the kingler inbox
-        ├── dto/               # input structures + validation rules
-        ├── validator/         # input validation → business-coded errors
+        ├── dto/               # input structures + validation rules (`validate` tags)
         └── mapper/            # REST DTO ↔ use case, Protobuf ↔ use case, event payload ↔ use case
 ```
 
 ## 2.3 Delivery Rules
 
-1. **Thin delivery** — `delivery/http`, `delivery/grpc`, and `delivery/event` only map requests or events to use case input (through `delivery/validator` and `mapper`) and the result back to the response. No business logic in delivery.
-2. **The validator checks input shape only** — required fields, length, format, and enums. Business rules live in `domain`.
+1. **Thin delivery** — `delivery/http`, `delivery/grpc`, and `delivery/event` only map requests or events to use case input (through the `kingler` validator and `mapper`) and the result back to the response. No business logic in delivery.
+2. **The validator checks input shape only** — required fields, length, format, and enums. Business rules live in `domain`. Validation uses `kingler/pkg/validator`, which reads the `validate` tags on DTOs and returns `ERR-REQUEST-003`; services do not write their own validator. REST handlers call `httpapi.PreparingRequest`, which reads the JSON body (`ERR-REQUEST-001` when it cannot be read) and then validates it. Input without a JSON body, such as gRPC requests and path parameters, is validated directly with `validator.Validate`.
 
 ## 2.4 Statelessness
 
@@ -75,7 +74,7 @@ All service containers are stateless, so more than one instance can run. State i
 | API Protocol (secondary) | gRPC (`grpc-go`) + Protocol Buffers v3 | Unary between backend services (not BFFs) and streaming needs (server, client, bidirectional); see §4 |
 | Contract Tooling | Buf (`buf lint`, `buf breaking`) | Linting and breaking-change detection for the `.proto` contracts |
 | Contract Repository | `probopass` (`github.com/kurnhyalcantara/probopass`) | Centralized contracts: `.proto` for gRPC with the generated Go stubs |
-| Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, and the `errcatalog` response code catalog |
+| Platform Library | `kingler` (`github.com/kurnhyalcantara/kingler`) | Shared platform initialization (logger, telemetry, gRPC server, HTTP router and middleware, PostgreSQL, Redis, Kafka, outbox/inbox), the `apperror` error model, `validator` input validation, and the `errcatalog` response code catalog |
 | Database | PostgreSQL 16 | ACID compliance, strong encryption extensions |
 | Cache | Redis 7 | Low-latency caching and counters |
 | Message Broker | Apache Kafka | Durable, ordered domain event delivery |
@@ -236,7 +235,7 @@ Errors follow RFC 7807, without the `status` field. Example business error (HTTP
 
 ## 7.4 Response Code Catalog
 
-`title` and `detail` are not written in code: both are resolved from the service's own database tables through `kingler/pkg/errcatalog`, which takes an already connected `database/sql` connection. Table names are the same across all services and features:
+`title` and `detail` are not written in code: both are resolved from the service's own database tables through `kingler/pkg/errcatalog`, which takes an already connected `database/sql` connection and Redis client. Table names are the same across all services and features:
 
 | Order | Table | Key | Columns |
 |---|---|---|---|
@@ -246,7 +245,9 @@ Errors follow RFC 7807, without the `status` field. Example business error (HTTP
 
 - `rc` is a business code (e.g. `ERR-LOGIN-001`) or the success code `00`. Resolution tries `rc_feature` first and falls back to `rc_general`.
 - When `rc` is in neither table, the fallback message is used: `title` "Terjadi Kesalahan" and `detail` "Kami belum dapat memproses permintaan Anda. Silakan coba beberapa saat lagi. Jika masih terjadi, hubungi layanan bantuan." The `code` field still carries the original code. For the success code `00` only, the fallback is `title` "Berhasil" and `detail` "Permintaan Anda berhasil diproses."
-- Results (including "not found") are cached in memory for 10 minutes (configurable). Query failures are logged, treated as "not found" for that step, and not cached.
+- Results (including "not found") are cached in Redis for 10 minutes (configurable) and shared by all instances of the service. Query failures are logged, treated as "not found" for that step, and not cached.
+- A service's entire catalog cache is stored in one Redis hash under the key `<service>:errcatalog` (e.g. `temtem:errcatalog`), because each service has its own catalog tables. After an `rc_feature` or `rc_general` row is changed and committed, the key is deleted (`DEL <service>:errcatalog`) so that the change takes effect on all instances immediately, without a restart. If the key is not deleted, the change takes effect at the latest when the cache expires.
+- When Redis is unreachable or slow to respond, the catalog is read directly from the database; a response must never fail because of the cache.
 
 ## 7.5 Common Codes
 
@@ -256,7 +257,9 @@ These codes apply to every service and must exist in `rc_general`:
 |---|---|
 | `00` | Success |
 | `ERR-SYSTEM-001` | System or unexpected failure |
-| `ERR-REQUEST-*` | Request validation errors (required fields, format, length); code numbers are set in the shared catalog |
+| `ERR-REQUEST-001` | The request body cannot be read (not valid JSON, wrong field type, or larger than 1 MB) |
+| `ERR-REQUEST-003` | Invalid field (required, format, length, or enum); `data` holds the field names and the rules they violate |
+| Other `ERR-REQUEST-*` | Other request validation errors; code numbers are assigned in the shared catalog |
 
 Module-specific codes use the module's prefix (e.g. `ERR-LOGIN-*`, `ERR-IDN-*`) and are listed in the module PRD.
 
