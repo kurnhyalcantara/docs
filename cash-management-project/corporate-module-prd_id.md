@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Corporate — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -176,6 +176,7 @@ Klasifikasi ini relatif terhadap kapabilitas di dalam modul, bukan terhadap selu
 | `ExpireChanges` | Scheduler | `CorporateChangeExpired` |
 | `AdvanceOnboarding` | Onboarding worker | `CorporateOnboardingCompleted`, `CorporateOnboardingActionRequired` |
 | `RetryOnboarding` | Bank Administrator | — |
+| `SaveDraft`, `DiscardDraft` | Bank Administrator (maker) | — |
 
 Tidak ada command `ActivateCorporate`. Korporasi menjadi `ACTIVE` sebagai akibat langsung dari persetujuan registrasi, sehingga aktivasi tidak dapat dijalankan tanpa dual control.
 
@@ -203,6 +204,7 @@ Tidak ada command `ActivateCorporate`. Korporasi menjadi `ACTIVE` sebagai akibat
 | **Limit Korporasi** | Batas nominal seluruh transaksi korporasi per tipe dan mata uang | Disimpan Corporate, ditegakkan Transaction | Limit per pengguna (Authority) dan rentang approval matrix (Workflow) |
 | **Kebijakan MFA** | Apakah seluruh pengguna korporasi wajib MFA | Dibaca Authentication | Faktor MFA milik pengguna |
 | **Pengajuan** | Usulan perubahan yang menunggu persetujuan | Satu maker, satu signer | Persetujuan transaksi di Transaction Module |
+| **Draf** | Isian yang belum diajukan | Hanya terlihat oleh pembuatnya; tidak mengunci apa pun | Pengajuan `PENDING` |
 | **Maker / Signer administratif** | Pengaju dan penyetuju perubahan data administratif | Keduanya Bank Administrator pada MVP | Maker, Checker, dan Signer transaksi |
 
 Istilah dari modul lain dipakai dengan arti berikut dan dirinci di PRD masing-masing:
@@ -455,6 +457,7 @@ Persetujuan mengubah pengajuan dan subjeknya dalam satu transaksi basis data. In
 | `CorporateLimitRepository` | Port | Ambil dan ganti limit satu korporasi |
 | `OnboardingRepository` | Port | Ambil onboarding yang siap dilanjutkan |
 | `ChangeRequestRepository` | Port | Simpan, kunci, dan cari pengajuan |
+| `DraftRepository` | Port | Simpan, ambil, dan hapus draf milik satu maker |
 | `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC ke Identity dan Authority; enkripsi lewat Vault |
 
 Domain event dirinci di §13 dan siklus hidup di §14.
@@ -580,7 +583,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 3. Panggil `AssignInitialRoles`.
 4. Status menjadi `COMPLETED`; `CorporateOnboardingCompleted` dipancarkan.
 
-**Alur alternatif:** Identity belum menerima `CorporateRegistered`, atau modul tujuan tidak tersedia → dicoba ulang dengan backoff.  
+**Alur alternatif:** Identity belum menerima `CorporateRegistered`, Authority belum menerima `IdentityCreated`, atau modul tujuan tidak tersedia → dicoba ulang dengan backoff.  
 **Alur pengecualian:** Ditolak dengan galat bisnis → `ACTION_REQUIRED` beserta langkah dan alasannya.  
 **Pascakondisi:** Admin menerima kata sandi awal dari Authentication dan memiliki perannya.
 
@@ -800,6 +803,21 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 **Alur pengecualian:** —  
 **Pascakondisi:** Maker membuat pengajuan baru bila masih diperlukan.
 
+### FR-CHG-007: Menyimpan Draf
+**Prioritas:** Should · **Tahap:** MVP · **Aktor:** Bank Administrator (maker)  
+**Deskripsi:** Maker menyimpan isian yang belum selesai, lalu melanjutkannya nanti. Berlaku untuk semua tipe pengajuan.  
+**Aturan bisnis:** BR-CORP-013, BR-CORP-018 · **User story:** US-CORP-017  
+**Prasyarat:** Izin `corporate.change.submit`.  
+**Alur utama:**
+1. Maker menyimpan isian; isian boleh belum lengkap.
+2. Sistem hanya memeriksa format dan ukuran, lalu menyimpannya terenkripsi.
+3. Maker membuka draf, melengkapi, dan mengajukan (FR-CHG-001).
+4. Draf dihapus dalam transaksi yang sama dengan pembuatan pengajuan.
+
+**Alur alternatif:** Maker membuang draf. Draf yang tidak diubah selama 30 hari [P] dihapus otomatis.  
+**Alur pengecualian:** Draf tidak ada atau milik orang lain → `ERR-CCR-012`; `revision` tertinggal → `ERR-CCR-013`.  
+**Pascakondisi:** Tidak ada korporasi, identitas, pengajuan, atau event yang dibuat, dan Company Code belum dipesan.
+
 ## 8.8 Integrasi dan Audit
 
 ### FR-INT-001: Menyediakan Status dan Rekonsiliasi
@@ -862,6 +880,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 | BR-CORP-015 | Izin diperiksa ke Authority tanpa cache dan ditolak bila Authority tidak tersedia | [C] |
 | BR-CORP-016 | Isi onboarding yang sudah disetujui hanya dapat diganti lewat pengajuan baru | [P] |
 | BR-CORP-017 | MFA wajib secara default | [P] |
+| BR-CORP-018 | Draf hanya terlihat oleh pembuatnya, tidak mengunci apa pun, dan divalidasi penuh saat diajukan | [P] |
 
 ---
 
@@ -1109,6 +1128,23 @@ Seluruh user story berada di bounded context Corporate.
 **Skenario negatif:**
 - Pemanggil yang tidak terdaftar ditolak dengan `PERMISSION_DENIED`.
 
+## US-CORP-017 — Menyimpan Draf
+**Sebagai** Bank Administrator (maker), **saya ingin** menyimpan formulir registrasi yang belum selesai, **agar** isian saya tidak hilang saat data dari korporasi belum lengkap.
+
+**Deskripsi:** Draf dapat dilanjutkan dari perangkat lain oleh maker yang sama.  
+**Kebutuhan:** FR-CHG-007  
+**Aturan bisnis:** BR-CORP-013, BR-CORP-018  
+**Dependency:** Authority
+
+**Kriteria Penerimaan:**
+- **Given** data admin belum lengkap, **When** maker menyimpan draf, **Then** isian tersimpan dan tidak ada pengajuan yang dibuat.
+- **Given** draf sudah lengkap, **When** maker mengajukannya, **Then** pengajuan `PENDING` dibuat dan drafnya terhapus.
+- **Given** validasi saat mengajukan gagal, **When** sistem menolak pengajuan, **Then** draf tetap tersimpan.
+
+**Skenario negatif:**
+- Maker lain membuka draf tersebut → `ERR-CCR-012`.
+- Draf diubah dari dua tab → penyimpanan kedua mendapat `ERR-CCR-013`.
+
 ## 9.1 Keterlacakan
 
 | Kebutuhan | Prioritas | User story | Aturan bisnis |
@@ -1136,6 +1172,7 @@ Seluruh user story berada di bounded context Corporate.
 | FR-CHG-004 | Must | US-CORP-014 | BR-CORP-001, BR-CORP-015 |
 | FR-CHG-005 | Must | US-CORP-014 | BR-CORP-007 |
 | FR-CHG-006 | Must | US-CORP-014 | BR-CORP-007 |
+| FR-CHG-007 | Should | US-CORP-017 | BR-CORP-013, BR-CORP-018 |
 | FR-INT-001 | Must | US-CORP-016 | BR-CORP-013, BR-CORP-014 |
 | FR-AUD-001 | Must | US-CORP-015 | BR-CORP-009, BR-CORP-013 |
 | FR-AUD-002 | Should | US-CORP-015 | BR-CORP-013 |
@@ -1305,6 +1342,8 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 | `ERR-CCR-009` | Diperlukan MFA (AAL2) |
 | `ERR-CCR-010` | Subjek masih memiliki pengajuan `PENDING` |
 | `ERR-CCR-011` | Pemeriksaan admin ke Identity tidak tersedia; coba lagi |
+| `ERR-CCR-012` | Draf tidak ditemukan atau bukan milik pemanggil |
+| `ERR-CCR-013` | `revision` draf tertinggal |
 
 ## 11.2 API Bank Administrator
 
@@ -1317,12 +1356,40 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
 | API-CORP-03 | `GET /corporates/{corporate_id}/history` | Histori. Query: `page`, `page_size` | `corporate.admin.read` | `ERR-CORP-001` |
 | API-CORP-04 | `GET /corporates/{corporate_id}/onboarding` | Kemajuan onboarding | `corporate.admin.read` | `ERR-CORP-001` |
 | API-CORP-05 | `POST /corporates/{corporate_id}/onboarding/resume` | Melanjutkan langkah yang gagal. Body `{}` | `corporate.change.submit` | `ERR-CORP-001`, `ERR-CORP-007` |
-| API-CORP-06 | `POST /change-requests` | Mengajukan perubahan | `corporate.change.submit` | `ERR-CORP-001..008`, `ERR-CORP-010`, `ERR-CCR-010`, `ERR-CCR-011` |
+| API-CORP-06 | `POST /change-requests` | Mengajukan perubahan | `corporate.change.submit` | `ERR-CORP-001..008`, `ERR-CORP-010`, `ERR-CCR-010..013` |
 | API-CORP-07 | `GET /change-requests` | Daftar pengajuan. Query: `status`, `request_type`, `corporate_id`, `mine`, `actionable`, `page`, `page_size` | `corporate.admin.read` | — |
 | API-CORP-08 | `GET /change-requests/{request_id}` | Isi, perbedaan, peringatan, dan digest | `corporate.admin.read` | `ERR-CCR-001` |
 | API-CORP-09 | `POST /change-requests/{request_id}/approve` | Menyetujui dan menerapkan | `corporate.change.approve` | `ERR-CCR-001..006`, `ERR-CCR-009`, `ERR-CCR-011`, `ERR-CORP-006` |
 | API-CORP-10 | `POST /change-requests/{request_id}/reject` | Menolak. Body: `reason` | `corporate.change.approve` | `ERR-CCR-001..003`, `ERR-CCR-005`, `ERR-CCR-009` |
 | API-CORP-11 | `POST /change-requests/{request_id}/cancel` | Membatalkan. Body `{}` | `corporate.change.submit` | `ERR-CCR-001`, `ERR-CCR-003` |
+
+### Draf
+
+| ID | Method dan path | Tujuan | Izin | Galat khusus |
+|---|---|---|---|---|
+| API-CORP-13 | `POST /change-request-drafts` | Membuat draf | `corporate.change.submit` | — |
+| API-CORP-14 | `GET /change-request-drafts` | Daftar draf milik pemanggil. Query: `page`, `page_size` | `corporate.change.submit` | — |
+| API-CORP-15 | `GET /change-request-drafts/{draft_id}` | Isi draf | `corporate.change.submit` | `ERR-CCR-012` |
+| API-CORP-16 | `PUT /change-request-drafts/{draft_id}` | Mengganti isi draf | `corporate.change.submit` | `ERR-CCR-012`, `ERR-CCR-013` |
+| API-CORP-17 | `POST /change-request-drafts/{draft_id}/discard` | Membuang draf. Body `{}` | `corporate.change.submit` | `ERR-CCR-012` |
+
+Body API-CORP-13 dan 16 sama dengan API-CORP-06, tetapi field boleh kosong; API-CORP-16 menambahkan `revision`. Untuk mengajukan draf, API-CORP-06 dipanggil dengan isi lengkap ditambah `draft_id` dan `draft_revision`.
+
+**API-CORP-16 — Request:**
+```json
+{
+  "revision": "2",
+  "request_type": "REGISTER_CORPORATE",
+  "corporate_id": "",
+  "reason": "",
+  "reference_document": "",
+  "payload": { "corporate": { "company_code": "ACME01", "legal_name": "PT Acme Nusantara" } }
+}
+```
+**Response 200 (`data`):**
+```json
+{ "draft_id": "9d2e4f60-1a7b-4c35-8e90-2b3c4d5e6f04", "revision": "3", "updated_at": "2026-12-26T02:40:00Z" }
+```
 
 ### Tipe pengajuan
 
@@ -1582,7 +1649,7 @@ Nominal dikirim sebagai string desimal. Pemanggil baru, misalnya Product License
 | RPC | Pemilik | Request | Response | Status |
 |---|---|---|---|---|
 | `CheckPermission` | Authority | `identity_id`, `action`, `corporate_id`, `attributes` | izinkan / tolak | [C] |
-| `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | sukses; aman diulang | [P], PRD Authority |
+| `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | sukses, aman diulang; `IDENTITY_NOT_PROJECTED` dapat diulang | [P], PRD Authority |
 | `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], §20.4 |
 | `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` dapat diulang | [P], §20.4 |
 
@@ -1597,7 +1664,7 @@ Nominal dikirim sebagai string desimal. Pemanggil baru, misalnya Product License
 - Basis data PostgreSQL khusus Corporate Service; modul lain tidak mengaksesnya.
 - UUID sebagai primary key; foreign key hanya di dalam basis data ini. ID dari modul lain disimpan sebagai nilai biasa.
 - Kolom berakhiran `_enc` dienkripsi lewat Vault karena memuat data pribadi.
-- Tidak ada hard delete pada korporasi, pengajuan, onboarding, dan histori. Alamat, kontak, dan limit diganti utuh; nilai lamanya ada di pengajuan.
+- Tidak ada hard delete pada korporasi, pengajuan, onboarding, dan histori; hanya draf yang dihapus permanen. Alamat, kontak, dan limit diganti utuh; nilai lamanya ada di pengajuan.
 - `version` untuk optimistic locking, dan row lock saat keputusan.
 
 ## 12.2 Kepemilikan Data
@@ -1608,7 +1675,7 @@ Nominal dikirim sebagai string desimal. Pemanggil baru, misalnya Product License
 | Alamat dan kontak | `corporate_addresses`, `corporate_contacts` |
 | Limit | `corporate_limit_sets`, `corporate_limits` |
 | Onboarding | `corporate_onboardings`, `corporate_onboarding_admins` |
-| Pengajuan dan histori | `change_requests`, `corporate_history` |
+| Pengajuan dan histori | `change_requests`, `change_request_drafts`, `corporate_history` |
 | Outbox dan katalog respons | `outbox`, `rc_feature`, `rc_general` (§7.4 dan §9 Konvensi Platform) |
 
 Modul ini tidak mengonsumsi event pada MVP, sehingga `processed_events` belum diperlukan.
@@ -1680,6 +1747,24 @@ CREATE UNIQUE INDEX uq_corporates_tax_id ON corporates(tax_id) WHERE status <> '
 CREATE INDEX idx_corporates_name ON corporates(lower(legal_name) text_pattern_ops);
 CREATE INDEX idx_corporates_cif ON corporates(cif_number);
 CREATE INDEX idx_corporates_status ON corporates(status, id);
+```
+
+### change_request_drafts
+**Tujuan:** isian yang belum diajukan. Dipisahkan dari `change_requests` karena boleh belum lengkap dan boleh dihapus permanen.
+
+```sql
+CREATE TABLE change_request_drafts (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    maker_id      UUID NOT NULL,
+    request_type  VARCHAR(32) NOT NULL,
+    corporate_id  UUID REFERENCES corporates(id),
+    content_enc   BYTEA NOT NULL,
+    revision      INT NOT NULL DEFAULT 1,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_drafts_maker ON change_request_drafts(maker_id, updated_at DESC);
+CREATE INDEX idx_drafts_cleanup ON change_request_drafts(updated_at);
 ```
 
 ### corporate_addresses, corporate_contacts
@@ -1792,6 +1877,7 @@ erDiagram
     corporate_onboardings ||--|{ corporate_onboarding_admins : "memuat"
     change_requests ||--o{ corporate_onboardings : "sumber admin"
     corporates ||--o{ corporate_history : "mencatat"
+    corporates |o--o{ change_request_drafts : "dirujuk"
     change_requests ||--o{ corporate_history : "dirujuk"
 ```
 
@@ -1822,10 +1908,10 @@ Envelope, outbox, percobaan ulang, dan inbox mengikuti §9 Konvensi Platform den
 
 | ID | Event | Pemicu | Produsen | Konsumen |
 |---|---|---|---|---|
-| EVT-CORP-01 | `CorporateRegistered` | Registrasi disetujui | Corporate | Identity [C], Product License, Audit |
+| EVT-CORP-01 | `CorporateRegistered` | Registrasi disetujui | Corporate | Identity [C], Authority, Product License, Audit |
 | EVT-CORP-02 | `CorporateUpdated` | Profil atau kebijakan berubah | Corporate | Identity [C], Audit |
-| EVT-CORP-03 | `CorporateSuspended` | Suspensi disetujui | Corporate | Identity [C], Transaction, Product License, Audit |
-| EVT-CORP-04 | `CorporateReactivated` | Reaktivasi disetujui | Corporate | Identity [C], Transaction, Product License, Audit |
+| EVT-CORP-03 | `CorporateSuspended` | Suspensi disetujui | Corporate | Identity [C], Authority, Transaction, Product License, Audit |
+| EVT-CORP-04 | `CorporateReactivated` | Reaktivasi disetujui | Corporate | Identity [C], Authority, Transaction, Product License, Audit |
 | EVT-CORP-05 | `CorporateClosed` | Penutupan disetujui | Corporate | Identity [C], Transaction, Authority, Product License, Audit |
 | EVT-CORP-06 | `CorporateLimitChanged` | Limit disetujui | CorporateLimitSet | Transaction, Audit |
 | EVT-CORP-07 | `CorporateOnboardingCompleted` | Seluruh peran awal ditetapkan | CorporateOnboarding | Notification, Audit |
@@ -2384,6 +2470,7 @@ PRD lain belum diubah. Hal berikut perlu disetujui dan diperbarui sebelum implem
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Simpan draf (FR-CHG-007); Authority menjadi konsumen event status |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

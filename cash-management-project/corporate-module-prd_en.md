@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Corporate Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -176,6 +176,7 @@ This classification is relative to the capabilities within the module, not the w
 | `ExpireChanges` | Scheduler | `CorporateChangeExpired` |
 | `AdvanceOnboarding` | Onboarding worker | `CorporateOnboardingCompleted`, `CorporateOnboardingActionRequired` |
 | `RetryOnboarding` | Bank Administrator | — |
+| `SaveDraft`, `DiscardDraft` | Bank Administrator (maker) | — |
 
 There is no `ActivateCorporate` command. A corporate becomes `ACTIVE` as a direct result of registration approval, so activation cannot be run without dual control.
 
@@ -203,6 +204,7 @@ There is no `ActivateCorporate` command. A corporate becomes `ACTIVE` as a direc
 | **Corporate Limit** | The amount cap on all of a corporate's transactions per type and currency | Stored by Corporate, enforced by Transaction | Per-user limits (Authority) and approval matrix ranges (Workflow) |
 | **MFA Policy** | Whether all of the corporate's users must use MFA | Read by Authentication | A user's MFA factors |
 | **Change Request** | A proposed change awaiting approval | One maker, one signer | Transaction approvals in the Transaction Module |
+| **Draft** | Input that has not been submitted | Visible only to its author; locks nothing | A `PENDING` request |
 | **Maker / Signer (administrative)** | The submitter and approver of administrative data changes | Both are Bank Administrators in the MVP | Transaction Maker, Checker, and Signer |
 
 Terms from other modules are used with these meanings and are detailed in their own PRDs:
@@ -455,6 +457,7 @@ Approval changes the request and its subject in one database transaction. This d
 | `CorporateLimitRepository` | Port | Read and replace one corporate's limits |
 | `OnboardingRepository` | Port | Fetch onboardings that are ready to continue |
 | `ChangeRequestRepository` | Port | Save, lock, and search requests |
+| `DraftRepository` | Port | Save, fetch, and delete one maker's drafts |
 | `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC to Identity and Authority; encryption through Vault |
 
 Domain events are detailed in §13 and lifecycles in §14.
@@ -580,7 +583,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 3. Call `AssignInitialRoles`.
 4. Status becomes `COMPLETED`; `CorporateOnboardingCompleted` is emitted.
 
-**Alternative flow:** Identity has not received `CorporateRegistered` yet, or the target module is unavailable → retried with backoff.  
+**Alternative flow:** Identity has not received `CorporateRegistered` yet, Authority has not received `IdentityCreated` yet, or the target module is unavailable → retried with backoff.  
 **Exception flow:** Refused with a business error → `ACTION_REQUIRED` with the step and reason.  
 **Postconditions:** Admins receive initial passwords from Authentication and hold their roles.
 
@@ -800,6 +803,21 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 **Exception flow:** —  
 **Postconditions:** The maker creates a new request if it is still needed.
 
+### FR-CHG-007: Saving a Draft
+**Priority:** Should · **Stage:** MVP · **Actor:** Bank Administrator (maker)  
+**Description:** The maker saves unfinished input and continues it later. Applies to all request types.  
+**Business rules:** BR-CORP-013, BR-CORP-018 · **User story:** US-CORP-017  
+**Preconditions:** The `corporate.change.submit` permission.  
+**Main flow:**
+1. The maker saves the input; it may be incomplete.
+2. The system checks only the format and size, then stores it encrypted.
+3. The maker opens the draft, completes it, and submits (FR-CHG-001).
+4. The draft is deleted in the same transaction that creates the request.
+
+**Alternative flow:** The maker discards the draft. A draft unchanged for 30 days [P] is deleted automatically.  
+**Exception flow:** The draft does not exist or belongs to someone else → `ERR-CCR-012`; `revision` is outdated → `ERR-CCR-013`.  
+**Postconditions:** No corporate, identity, request, or event is created, and the Company Code is not reserved.
+
 ## 8.8 Integration and Audit
 
 ### FR-INT-001: Providing Status and Reconciliation
@@ -862,6 +880,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 | BR-CORP-015 | Permissions are checked with Authority without caching and refused when Authority is unavailable | [C] |
 | BR-CORP-016 | Approved onboarding content can only be replaced through a new request | [P] |
 | BR-CORP-017 | MFA is required by default | [P] |
+| BR-CORP-018 | A draft is visible only to its author, locks nothing, and is fully validated on submission | [P] |
 
 ---
 
@@ -1109,6 +1128,23 @@ All user stories belong to the Corporate bounded context.
 **Negative scenarios:**
 - An unregistered caller is refused with `PERMISSION_DENIED`.
 
+## US-CORP-017 — Saving a Draft
+**As a** Bank Administrator (maker), **I want** to save an unfinished registration form, **so that** my input is not lost while the corporate's data is incomplete.
+
+**Description:** The same maker can continue the draft from another device.  
+**Requirements:** FR-CHG-007  
+**Business rules:** BR-CORP-013, BR-CORP-018  
+**Dependencies:** Authority
+
+**Acceptance Criteria:**
+- **Given** the admin data is incomplete, **When** the maker saves a draft, **Then** the input is stored and no request is created.
+- **Given** the draft is complete, **When** the maker submits it, **Then** a `PENDING` request is created and the draft is deleted.
+- **Given** validation fails on submission, **When** the system refuses the submission, **Then** the draft is kept.
+
+**Negative scenarios:**
+- Another maker opens the draft → `ERR-CCR-012`.
+- The draft is changed from two tabs → the second save gets `ERR-CCR-013`.
+
 ## 9.1 Traceability
 
 | Requirement | Priority | User stories | Business rules |
@@ -1136,6 +1172,7 @@ All user stories belong to the Corporate bounded context.
 | FR-CHG-004 | Must | US-CORP-014 | BR-CORP-001, BR-CORP-015 |
 | FR-CHG-005 | Must | US-CORP-014 | BR-CORP-007 |
 | FR-CHG-006 | Must | US-CORP-014 | BR-CORP-007 |
+| FR-CHG-007 | Should | US-CORP-017 | BR-CORP-013, BR-CORP-018 |
 | FR-INT-001 | Must | US-CORP-016 | BR-CORP-013, BR-CORP-014 |
 | FR-AUD-001 | Must | US-CORP-015 | BR-CORP-009, BR-CORP-013 |
 | FR-AUD-002 | Should | US-CORP-015 | BR-CORP-013 |
@@ -1305,6 +1342,8 @@ The response contract follows §7 of the Platform Conventions: business errors u
 | `ERR-CCR-009` | MFA required (AAL2) |
 | `ERR-CCR-010` | The subject still has a `PENDING` request |
 | `ERR-CCR-011` | Admin check with Identity unavailable; try again |
+| `ERR-CCR-012` | Draft not found or not owned by the caller |
+| `ERR-CCR-013` | Outdated draft `revision` |
 
 ## 11.2 Bank Administrator API
 
@@ -1317,12 +1356,40 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
 | API-CORP-03 | `GET /corporates/{corporate_id}/history` | History. Query: `page`, `page_size` | `corporate.admin.read` | `ERR-CORP-001` |
 | API-CORP-04 | `GET /corporates/{corporate_id}/onboarding` | Onboarding progress | `corporate.admin.read` | `ERR-CORP-001` |
 | API-CORP-05 | `POST /corporates/{corporate_id}/onboarding/resume` | Resume the failed step. Body `{}` | `corporate.change.submit` | `ERR-CORP-001`, `ERR-CORP-007` |
-| API-CORP-06 | `POST /change-requests` | Submit a change | `corporate.change.submit` | `ERR-CORP-001..008`, `ERR-CORP-010`, `ERR-CCR-010`, `ERR-CCR-011` |
+| API-CORP-06 | `POST /change-requests` | Submit a change | `corporate.change.submit` | `ERR-CORP-001..008`, `ERR-CORP-010`, `ERR-CCR-010..013` |
 | API-CORP-07 | `GET /change-requests` | Request list. Query: `status`, `request_type`, `corporate_id`, `mine`, `actionable`, `page`, `page_size` | `corporate.admin.read` | — |
 | API-CORP-08 | `GET /change-requests/{request_id}` | Content, differences, warnings, and digest | `corporate.admin.read` | `ERR-CCR-001` |
 | API-CORP-09 | `POST /change-requests/{request_id}/approve` | Approve and apply | `corporate.change.approve` | `ERR-CCR-001..006`, `ERR-CCR-009`, `ERR-CCR-011`, `ERR-CORP-006` |
 | API-CORP-10 | `POST /change-requests/{request_id}/reject` | Reject. Body: `reason` | `corporate.change.approve` | `ERR-CCR-001..003`, `ERR-CCR-005`, `ERR-CCR-009` |
 | API-CORP-11 | `POST /change-requests/{request_id}/cancel` | Cancel. Body `{}` | `corporate.change.submit` | `ERR-CCR-001`, `ERR-CCR-003` |
+
+### Drafts
+
+| ID | Method and path | Purpose | Permission | Specific errors |
+|---|---|---|---|---|
+| API-CORP-13 | `POST /change-request-drafts` | Create a draft | `corporate.change.submit` | — |
+| API-CORP-14 | `GET /change-request-drafts` | List the caller's drafts. Query: `page`, `page_size` | `corporate.change.submit` | — |
+| API-CORP-15 | `GET /change-request-drafts/{draft_id}` | Draft content | `corporate.change.submit` | `ERR-CCR-012` |
+| API-CORP-16 | `PUT /change-request-drafts/{draft_id}` | Replace the draft content | `corporate.change.submit` | `ERR-CCR-012`, `ERR-CCR-013` |
+| API-CORP-17 | `POST /change-request-drafts/{draft_id}/discard` | Discard the draft. Body `{}` | `corporate.change.submit` | `ERR-CCR-012` |
+
+The body of API-CORP-13 and 16 is the same as API-CORP-06, but fields may be empty; API-CORP-16 adds `revision`. To submit a draft, call API-CORP-06 with the full content plus `draft_id` and `draft_revision`.
+
+**API-CORP-16 — Request:**
+```json
+{
+  "revision": "2",
+  "request_type": "REGISTER_CORPORATE",
+  "corporate_id": "",
+  "reason": "",
+  "reference_document": "",
+  "payload": { "corporate": { "company_code": "ACME01", "legal_name": "PT Acme Nusantara" } }
+}
+```
+**Response 200 (`data`):**
+```json
+{ "draft_id": "9d2e4f60-1a7b-4c35-8e90-2b3c4d5e6f04", "revision": "3", "updated_at": "2026-12-26T02:40:00Z" }
+```
 
 ### Request types
 
@@ -1582,7 +1649,7 @@ Amounts are sent as decimal strings. New callers, such as Product License, are a
 | RPC | Owner | Request | Response | Status |
 |---|---|---|---|---|
 | `CheckPermission` | Authority | `identity_id`, `action`, `corporate_id`, `attributes` | allow / deny | [C] |
-| `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | success; safe to repeat | [P], Authority PRD |
+| `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | success, safe to repeat; `IDENTITY_NOT_PROJECTED` is retryable | [P], Authority PRD |
 | `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], §20.4 |
 | `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` is retryable | [P], §20.4 |
 
@@ -1597,7 +1664,7 @@ Amounts are sent as decimal strings. New callers, such as Product License, are a
 - A PostgreSQL database dedicated to the Corporate Service; other modules do not access it.
 - UUID primary keys; foreign keys only within this database. IDs from other modules are stored as plain values.
 - Columns ending in `_enc` are encrypted through Vault because they hold personal data.
-- No hard deletes on corporates, requests, onboardings, and history. Addresses, contacts, and limits are replaced as a whole; old values remain in the requests.
+- No hard deletes on corporates, requests, onboardings, and history; only drafts are permanently deleted. Addresses, contacts, and limits are replaced as a whole; old values remain in the requests.
 - `version` for optimistic locking, and row locks at decision time.
 
 ## 12.2 Data Ownership
@@ -1608,7 +1675,7 @@ Amounts are sent as decimal strings. New callers, such as Product License, are a
 | Addresses and contacts | `corporate_addresses`, `corporate_contacts` |
 | Limit | `corporate_limit_sets`, `corporate_limits` |
 | Onboarding | `corporate_onboardings`, `corporate_onboarding_admins` |
-| Requests and history | `change_requests`, `corporate_history` |
+| Requests and history | `change_requests`, `change_request_drafts`, `corporate_history` |
 | Outbox and response catalog | `outbox`, `rc_feature`, `rc_general` (§7.4 and §9 of the Platform Conventions) |
 
 This module consumes no events in the MVP, so `processed_events` is not needed yet.
@@ -1680,6 +1747,24 @@ CREATE UNIQUE INDEX uq_corporates_tax_id ON corporates(tax_id) WHERE status <> '
 CREATE INDEX idx_corporates_name ON corporates(lower(legal_name) text_pattern_ops);
 CREATE INDEX idx_corporates_cif ON corporates(cif_number);
 CREATE INDEX idx_corporates_status ON corporates(status, id);
+```
+
+### change_request_drafts
+**Purpose:** input not yet submitted. Kept apart from `change_requests` because it may be incomplete and may be permanently deleted.
+
+```sql
+CREATE TABLE change_request_drafts (
+    id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    maker_id      UUID NOT NULL,
+    request_type  VARCHAR(32) NOT NULL,
+    corporate_id  UUID REFERENCES corporates(id),
+    content_enc   BYTEA NOT NULL,
+    revision      INT NOT NULL DEFAULT 1,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_drafts_maker ON change_request_drafts(maker_id, updated_at DESC);
+CREATE INDEX idx_drafts_cleanup ON change_request_drafts(updated_at);
 ```
 
 ### corporate_addresses, corporate_contacts
@@ -1792,6 +1877,7 @@ erDiagram
     corporate_onboardings ||--|{ corporate_onboarding_admins : "contains"
     change_requests ||--o{ corporate_onboardings : "admin source"
     corporates ||--o{ corporate_history : "records"
+    corporates |o--o{ change_request_drafts : "referenced by"
     change_requests ||--o{ corporate_history : "referenced by"
 ```
 
@@ -1822,10 +1908,10 @@ The envelope, outbox, retries, and inbox follow §9 of the Platform Conventions 
 
 | ID | Event | Trigger | Producer | Consumers |
 |---|---|---|---|---|
-| EVT-CORP-01 | `CorporateRegistered` | Registration approved | Corporate | Identity [C], Product License, Audit |
+| EVT-CORP-01 | `CorporateRegistered` | Registration approved | Corporate | Identity [C], Authority, Product License, Audit |
 | EVT-CORP-02 | `CorporateUpdated` | Profile or policy changed | Corporate | Identity [C], Audit |
-| EVT-CORP-03 | `CorporateSuspended` | Suspension approved | Corporate | Identity [C], Transaction, Product License, Audit |
-| EVT-CORP-04 | `CorporateReactivated` | Reactivation approved | Corporate | Identity [C], Transaction, Product License, Audit |
+| EVT-CORP-03 | `CorporateSuspended` | Suspension approved | Corporate | Identity [C], Authority, Transaction, Product License, Audit |
+| EVT-CORP-04 | `CorporateReactivated` | Reactivation approved | Corporate | Identity [C], Authority, Transaction, Product License, Audit |
 | EVT-CORP-05 | `CorporateClosed` | Closure approved | Corporate | Identity [C], Transaction, Authority, Product License, Audit |
 | EVT-CORP-06 | `CorporateLimitChanged` | Limits approved | CorporateLimitSet | Transaction, Audit |
 | EVT-CORP-07 | `CorporateOnboardingCompleted` | All initial roles assigned | CorporateOnboarding | Notification, Audit |
@@ -2384,6 +2470,7 @@ The other PRDs have not been changed. The following need approval and updates be
 | Version | Date | Author | Changes |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Draft saving (FR-CHG-007); Authority consumes status events |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
