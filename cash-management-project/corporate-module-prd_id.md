@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Corporate — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.2.0
+**Versi Dokumen:** 0.3.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -2417,7 +2417,7 @@ Seluruhnya berada di bounded context Corporate.
 | D-07 | Antar service memakai gRPC dan Kafka | Confirmed | §10 |
 | D-08 | Limit ditegakkan dan pemakaiannya dihitung Transaction | Proposed | FR-LIM-002 |
 | D-09 | Seluruh perubahan korporasi pada MVP dilakukan bank | Proposed | BR-CORP-002 |
-| D-10 | Product License bukan bagian onboarding pada MVP | Pending | OQ-03 |
+| D-10 | Product License bukan bagian onboarding pada MVP | Confirmed | PRD Product License, D-07 |
 
 ## 20.2 Keputusan Arsitektur
 
@@ -2440,7 +2440,6 @@ Seluruhnya berada di bounded context Corporate.
 |---|---|---|
 | OQ-01 | Bolehkah satu badan hukum didaftarkan sebagai lebih dari satu korporasi? | Tidak; satu NPWP untuk satu korporasi yang belum ditutup |
 | OQ-02 | Apakah CIF harus divalidasi ke core banking sebelum disetujui? | Tidak pada MVP; signer mencocokkan dokumen |
-| OQ-03 | Apakah lisensi produk awal ikut ditetapkan saat onboarding? | Tidak; diputuskan di Tahap 3 (PRD Product License) |
 | OQ-04 | Dari mana daftar tipe transaksi yang sah untuk limit? | Transaction Module, sama dengan OQ-08 PRD Workflow |
 | OQ-05 | Bolehkah korporasi disuspensi seketika tanpa signer pada kasus fraud? | Tidak pada MVP |
 | OQ-06 | Bolehkah korporasi ditutup saat masih ada transaksi berjalan? | Boleh, dengan peringatan; Transaction menentukan penyelesaiannya |
@@ -2471,6 +2470,7 @@ PRD lain belum diubah. Hal berikut perlu disetujui dan diperbarui sebelum implem
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Simpan draf (FR-CHG-007); Authority menjadi konsumen event status |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Menetapkan bahwa lisensi produk bukan bagian onboarding (D-10) |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

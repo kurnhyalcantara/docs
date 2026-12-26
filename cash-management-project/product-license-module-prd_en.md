@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Product License Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -38,11 +38,11 @@
 
 The Product License Module is the single source of truth for **which bank products each corporate may use**: which product, with which features, and until when. Other modules ask it before opening a licensed capability.
 
-This document is the last of three PRDs: Corporate, Authority, and Product License. The Identity and Authentication PRDs call the same context "Product Licensing". The module's technical name is shortened to `license` in paths, the gRPC package, events, and permissions.
+This document is the last of three PRDs: Corporate, Authority, and Product License. The products managed in the MVP are **Fund Transfer**, **Billing & Payment**, and **Account Receivables**. The module's technical name is shortened to `license` in paths, the gRPC package, events, and permissions.
 
 ## Background and Problem
 
-Identity already requires `HasProduct` before an API client is registered, and Authentication requires a license check for premium MFA factors. No module answers either. Without this module, commercial rights would be hard-coded or mixed with user permissions, and the bank could not stop one product without touching every person's rights.
+The bank sells several cash management products, and not every corporate has all of them. No module currently records which products each corporate has and for how long. Without this module, commercial rights would be hard-coded or mixed with user permissions, and the bank could not stop one product without touching every person's rights.
 
 ## Solution Principles
 
@@ -53,7 +53,7 @@ Identity already requires `HasProduct` before an API client is registered, and A
 
 ## Scope Boundary
 
-This module does **not** decide user permissions, limits, or transaction approval flows; compute prices, billing, or product usage; process transactions; or manage corporate data.
+This module does **not** decide user permissions, limits, or transaction approval flows; compute license prices, charge for them, or count product usage; process transactions; or manage corporate data.
 
 ## Target Users
 
@@ -103,15 +103,14 @@ flowchart TB
     B --> B3["Validity and reminders"]
     C --> C1["Dual control"]
     C --> C2["History"]
-    D --> D1["Product available?"]
-    D --> D2["Feature available?"]
+    D --> D1["Feature available?"]
 ```
 
 ## 2.2 Classification and Priority
 
 | Capability | Type | Stage | Reason |
 |---|---|---|---|
-| Entitlement decisions | Supporting | MVP | Already required by Identity and Authentication |
+| Entitlement decisions | Supporting | MVP | Without it licenses are not enforced |
 | Granting, changing, and renewal | Supporting | MVP | The source of every decision |
 | Suspension, reactivation, and termination | Supporting | MVP | The bank must be able to stop one product |
 | Validity and reminders | Supporting | MVP | Licenses are tied to agreements |
@@ -145,9 +144,7 @@ flowchart TB
 | Bank Administrator | Human | Bank Administration Portal. Maker or signer of license changes |
 | Corporate Admin, Corporate SysAdmin | Human | Corporate Portal. View their corporate's licenses |
 | Corporate User | Human | Corporate Portal. The menu follows available features |
-| Identity Module | System | Checks `API_ACCESS` when registering an API client |
-| Authentication Module | System | Checks the license when a premium MFA factor is registered |
-| Transaction Module | System | Checks the feature for a transaction type |
+| Transaction Module | System | Checks the feature before a transaction is created |
 | Corporate Module | System | Emits corporate status |
 | Authority Module | System | Answers permissions of Bank Administrators and corporate admins |
 | Notification Module, Audit Module | System | Event subscribers |
@@ -187,7 +184,7 @@ flowchart TB
 
 | Term | Definition | Context and relationships | Do not confuse with |
 |---|---|---|---|
-| **Product (Product)** | A bank service on offer, e.g. `API_ACCESS` | Defined in the catalog; contains features | An account or a transaction type |
+| **Product (Product)** | A bank service on offer, e.g. `FUND_TRANSFER` | Defined in the catalog; contains features | An account or a transaction type |
 | **Feature** | The smallest capability a product can open | Included automatically (`INCLUDED`) or chosen (`OPTIONAL`) | A user permission |
 | **License (License)** | One corporate's right to use one product for a given period | Granted through dual control | A user's permission or role |
 | **Entitlement** | The features a corporate may use right now, computed from its licenses | Not stored | A license, which still exists while suspended |
@@ -201,7 +198,7 @@ flowchart TB
 
 | Question | Who answers | Example |
 |---|---|---|
-| May the **corporate** use this feature? | Product License | ACME has the domestic transfer product |
+| May the **corporate** use this feature? | Product License | ACME has the Fund Transfer product |
 | May this **person** perform this action? | Authority | Budi holds `payment_maker` with a limit of IDR 500 million |
 | Who must approve this **transaction**? | Workflow | Budi is assigned as Maker, Sari as Signer |
 
@@ -232,7 +229,7 @@ All three must be satisfied. Ending a license does not delete anyone's roles or 
 | Dual control of license changes | Inside [C] | Must be atomic with the change |
 | User permission to use a product | Outside [C] | Belongs to Authority |
 | Corporate status and data | Outside | Belongs to Corporate; only the status is projected |
-| Prices, billing, and usage quotas | Outside | Needs usage data this module does not own |
+| License prices, charging for them, and usage quotas | Outside | Needs usage data this module does not own |
 | How a feature works | Outside | Belongs to the module providing the feature |
 
 ## 5.3 Boundary Justification
@@ -256,8 +253,6 @@ flowchart TB
     PL["Product License Module<br/>(OHS / PL)"]
     CO["Corporate Module"]
     AZ["Authority Module"]
-    ID["Identity Module"]
-    AU["Authentication Module"]
     TX["Transaction Module"]
     NA["Notification, Audit"]
 
@@ -265,23 +260,11 @@ flowchart TB
     GW -->|REST + X-Authenticated-User| PL
     CO -->|"corporate status events"| PL
     PL -->|"gRPC: check permission"| AZ
-    ID -->|"gRPC: HasProduct"| PL
-    AU -->|"gRPC: HasProduct"| PL
     TX -->|"gRPC: CheckEntitlement"| PL
     PL -->|"all integration events"| NA
 ```
 
 ## 6.2 Context Relationships in Detail
-
-### Product License → Identity
-**Relationship:** Customer/Supplier, Product License is Upstream [C], offered as an Open Host Service.
-**Synchronous [C]:** `HasProduct(corporate_id, "API_ACCESS")` when an API client is submitted and signed. Not at login.
-**When unavailable:** API client registration is refused; other actions keep working [C].
-
-### Product License → Authentication
-**Relationship:** Customer/Supplier, Product License is Upstream [C].
-**Synchronous:** `HasProduct(corporate_id, "PREMIUM_MFA")` when a premium factor is registered, not at login [C]. The product code is a proposal [P].
-**When unavailable:** premium factor registration is refused; ordinary factors and login are unaffected [P].
 
 ### Product License → Transaction
 **Relationship:** Customer/Supplier, Product License is Upstream.
@@ -298,6 +281,8 @@ flowchart TB
 
 ### Product License → Notification, Audit
 **Relationship:** Published Language. A consumer failure does not undo a license change.
+
+Identity and Authentication do not check licenses [C]: API clients and MFA factors are not products for sale (D-04).
 
 There is no Partnership or Shared Kernel relationship. Workflow does not need licenses; a configuration for an unlicensed product is harmless because Transaction still refuses it.
 
@@ -386,7 +371,7 @@ An entitlement is not an aggregate. It is computed from the license, product, da
 
 | Value Object | Rules |
 |---|---|
-| `ProductCode` | Upper case, e.g. `API_ACCESS` |
+| `ProductCode` | Upper case, e.g. `FUND_TRANSFER` |
 | `FeatureCode` | `<module>.<feature>`, set by the module providing the feature |
 | `Inclusion` | `INCLUDED`, `OPTIONAL` |
 | `ValidityPeriod` | The end date may be empty, meaning no end |
@@ -434,7 +419,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-LIC-001: Viewing Corporate Licenses
 **Priority:** Must · **Stage:** MVP · **Actor:** Bank Administrator  
 **Description:** Searches licenses by corporate, product, effective status, or end date.  
-**Business rules:** BR-PL-006 · **User story:** US-PL-013  
+**Business rules:** BR-PL-006 · **User story:** US-PL-012  
 **Preconditions:** Permission `license.admin.read`.  
 **Main flow:**
 1. The admin enters filters.
@@ -540,7 +525,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 
 **Alternative flow:** The scheduler is late → only the event is late; decisions are still correct.  
 **Exception flow:** —  
-**Postconditions:** In the MVP there is no grace period after the end date (OQ-02).
+**Postconditions:** In the MVP there is no grace period after the end date [C].
 
 ### FR-LIC-009: Expiry Reminder
 **Priority:** Should · **Stage:** MVP · **Actor:** Scheduler  
@@ -558,7 +543,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-LIC-010: Following the Corporate Status
 **Priority:** Must · **Stage:** MVP · **Actor:** System  
 **Description:** Licenses follow the corporate's state without an extra request.  
-**Business rules:** BR-PL-008 · **User story:** US-PL-012  
+**Business rules:** BR-PL-008 · **User story:** US-PL-011  
 **Preconditions:** —  
 **Main flow:**
 1. `CorporateRegistered` → the corporate can be selected when granting licenses.
@@ -618,7 +603,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-CHG-004: Rejecting a Request
 **Priority:** Must · **Stage:** MVP · **Actor:** Bank Administrator (signer)  
 **Description:** The signer rejects with a reason.  
-**Business rules:** BR-PL-001, BR-PL-012 · **User story:** US-PL-014  
+**Business rules:** BR-PL-001, BR-PL-012 · **User story:** US-PL-013  
 **Preconditions:** Same as FR-CHG-003.  
 **Main flow:**
 1. The signer enters a reason.
@@ -631,7 +616,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-CHG-005: Cancelling a Request
 **Priority:** Must · **Stage:** MVP · **Actor:** The submitting maker  
 **Description:** The maker withdraws their own request.  
-**Business rules:** BR-PL-011 · **User story:** US-PL-014  
+**Business rules:** BR-PL-011 · **User story:** US-PL-013  
 **Preconditions:** The request is still `PENDING`.  
 **Main flow:**
 1. The maker chooses cancel.
@@ -644,7 +629,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-CHG-006: Expiry and Staleness
 **Priority:** Must · **Stage:** MVP · **Actor:** Scheduler, system  
 **Description:** A request that is too old or no longer applicable cannot be approved.  
-**Business rules:** BR-PL-011 · **User story:** US-PL-014  
+**Business rules:** BR-PL-011 · **User story:** US-PL-013  
 **Preconditions:** The request is `PENDING`.  
 **Main flow:**
 1. Requests older than 7 days become `EXPIRED`.
@@ -656,25 +641,10 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 
 ## 8.4 Entitlement Decisions
 
-### FR-ENT-001: Checking a Product
-**Priority:** Must · **Stage:** MVP · **Actor:** Identity, Authentication  
-**Description:** Answers whether a corporate currently has one product [C].  
-**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-010  
-**Preconditions:** The caller is registered for this RPC.  
-**Main flow:**
-1. Receive `corporate_id` and `product_code`.
-2. Verify that the corporate is `ACTIVE`.
-3. Compute the license's effective status.
-4. Return the answer with a reason.
-
-**Alternative flow:** Not having a product is not an error: the RPC succeeds with `has_product = false`.  
-**Exception flow:** Unknown code → `false` with `UNKNOWN_PRODUCT`, and logged.  
-**Postconditions:** Only `ACTIVE` is answered `true`.
-
-### FR-ENT-002: Checking a Feature
+### FR-ENT-001: Checking a Feature
 **Priority:** Must · **Stage:** MVP · **Actor:** Transaction Module  
 **Description:** Answers whether a corporate currently has one feature, from any product.  
-**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-011  
+**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010  
 **Preconditions:** The caller is registered for this RPC.  
 **Main flow:**
 1. Receive `corporate_id` and `feature_code`.
@@ -682,7 +652,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 3. Return the answer, reason, and source product.
 
 **Alternative flow:** More than one license contains the feature → one `ACTIVE` license is enough.  
-**Exception flow:** Unknown code → `false` with `UNKNOWN_FEATURE`, and logged.  
+**Exception flow:** An unavailable feature is not an error: the RPC succeeds with `allowed = false`. Unknown code → `false` with `UNKNOWN_FEATURE`, and logged.  
 **Postconditions:** Transaction still checks Authority and Workflow separately.
 
 ## 8.5 Audit
@@ -690,7 +660,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-AUD-001: License History
 **Priority:** Must · **Stage:** MVP · **Actor:** Bank Administrator  
 **Description:** Records every license change with its cause, maker, signer, and the before and after states.  
-**Business rules:** BR-PL-009 · **User story:** US-PL-013  
+**Business rules:** BR-PL-009 · **User story:** US-PL-012  
 **Preconditions:** Permission `license.admin.read`.  
 **Main flow:**
 1. The admin opens a license's history.
@@ -726,13 +696,13 @@ All user stories belong to the Product License bounded context.
 ## US-PL-001 — Granting a Product to a Corporate
 **As a** Bank Administrator (maker), **I want** to grant a product according to the agreement, **so that** the corporate can use it from the agreed date.
 
-**Description:** One request per product.  
+**Description:** One request per product, after the corporate is registered. Products are not submitted inside onboarding.  
 **Requirements:** FR-CAT-001, FR-LIC-003, FR-CHG-001  
 **Business rules:** BR-PL-001, BR-PL-002, BR-PL-003, BR-PL-007  
 **Dependencies:** Corporate (`CorporateRegistered`), Authority
 
 **Acceptance Criteria:**
-- **Given** ACME is `ACTIVE` and does not have `API_ACCESS`, **When** I submit a license from 1 January to 31 December 2027, **Then** the request is `PENDING` and `HasProduct` still answers `false`.
+- **Given** ACME is `ACTIVE` and does not have `BILLING_PAYMENT`, **When** I submit a license from 1 January to 31 December 2027, **Then** the request is `PENDING` and `CheckEntitlement` still answers `false`.
 - **Given** the license is approved on 26 December 2026, **When** the start date has not come, **Then** its effective status is `SCHEDULED`.
 
 **Negative scenarios:**
@@ -777,7 +747,7 @@ All user stories belong to the Product License bounded context.
 **As a** Bank Administrator (maker), **I want** to add or remove optional features, **so that** the license follows changes in the agreement.
 
 **Description:** Included features cannot be removed individually.  
-**Requirements:** FR-LIC-004, FR-ENT-002  
+**Requirements:** FR-LIC-004, FR-ENT-001  
 **Business rules:** BR-PL-003  
 **Dependencies:** Transaction
 
@@ -797,7 +767,7 @@ All user stories belong to the Product License bounded context.
 **Dependencies:** Notification
 
 **Acceptance Criteria:**
-- **Given** ACME has two active licenses, **When** the suspension of one is approved, **Then** only that license's features are unavailable.
+- **Given** ACME has active Fund Transfer and Account Receivables, **When** the suspension of Fund Transfer is approved, **Then** only the Fund Transfer features are unavailable.
 - **Given** a license is suspended, **When** reactivation is approved before the end date, **Then** the same features are available again with the same end date.
 
 **Negative scenarios:**
@@ -813,7 +783,7 @@ All user stories belong to the Product License bounded context.
 **Dependencies:** —
 
 **Acceptance Criteria:**
-- **Given** an active license, **When** the termination is approved, **Then** `HasProduct` answers `false` and the license cannot be reactivated.
+- **Given** an active license, **When** the termination is approved, **Then** `CheckEntitlement` answers `false` and the license cannot be reactivated.
 - **Given** the old license is terminated, **When** the same product is granted again, **Then** a new license is created with its own history.
 
 **Negative scenarios:**
@@ -863,38 +833,22 @@ All user stories belong to the Product License bounded context.
 **Negative scenarios:**
 - An ordinary user opens the license list → `ERR-PLR-007`.
 
-## US-PL-010 — Checking a Product Before Opening a Capability
-**As an** Identity Module / Authentication Module, **I want** to know whether a corporate has a product, **so that** API clients and premium factors are created only for entitled corporates.
-
-**Description:** Only at registration, not on the login path.  
-**Requirements:** FR-ENT-001  
-**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010  
-**Dependencies:** Identity, Authentication
-
-**Acceptance Criteria:**
-- **Given** ACME has an `ACTIVE` `API_ACCESS`, **When** Identity calls `HasProduct`, **Then** the answer is `true`.
-- **Given** that license is suspended between submission and signing, **When** Identity checks again at signing, **Then** the answer is `false` and Identity returns `ERR-CR-011`.
-
-**Negative scenarios:**
-- The service is unavailable → API client or premium factor registration is refused; login keeps working.
-- A mistyped product code → `false` with `UNKNOWN_PRODUCT`.
-
-## US-PL-011 — Checking a Transaction Feature
+## US-PL-010 — Checking a Transaction Feature
 **As a** Transaction Module, **I want** to know whether a transaction type is available to the corporate, **so that** transactions on unlicensed products are refused from the start.
 
 **Description:** Separate from checking user authority.  
-**Requirements:** FR-ENT-002  
+**Requirements:** FR-ENT-001  
 **Business rules:** BR-PL-006, BR-PL-008, BR-PL-010  
 **Dependencies:** Transaction, Authority
 
 **Acceptance Criteria:**
-- **Given** a license containing `transaction.domestic_transfer` is `ACTIVE`, **When** `CheckEntitlement` is called, **Then** the answer is `true` with the product code.
+- **Given** a license containing `transaction.fund_transfer` is `ACTIVE`, **When** `CheckEntitlement` is called, **Then** the answer is `true` with the product code.
 - **Given** a user has `payment_maker` but the corporate has no license, **When** the user creates a transfer, **Then** Transaction refuses it because of the license, not the permission.
 
 **Negative scenarios:**
 - The corporate is suspended → `false` with `CORPORATE_NOT_ACTIVE`.
 
-## US-PL-012 — Following the Corporate Status
+## US-PL-011 — Following the Corporate Status
 **As a** Bank operations officer, **I want** licenses to follow the corporate status automatically, **so that** I do not need to change every license.
 
 **Description:** Triggered by Corporate events.  
@@ -909,7 +863,7 @@ All user stories belong to the Product License bounded context.
 **Negative scenarios:**
 - An older event arrives late → ignored.
 
-## US-PL-013 — Finding Licenses and Their History
+## US-PL-012 — Finding Licenses and Their History
 **As a** Bank Administrator, **I want** to find licenses and see their changes, **so that** questions and disputes can be answered with evidence.
 
 **Description:** History cannot be changed.  
@@ -923,7 +877,7 @@ All user stories belong to the Product License bounded context.
 **Negative scenarios:**
 - The license does not exist → `ERR-PL-001`.
 
-## US-PL-014 — Rejecting and Cancelling
+## US-PL-013 — Rejecting and Cancelling
 **As a** Bank Administrator, **I want** to reject a mistaken proposal, or withdraw my own, **so that** a wrong license never takes effect.
 
 **Description:** Requests that are not decided expire.  
@@ -943,7 +897,7 @@ All user stories belong to the Product License bounded context.
 | Requirement | Priority | User stories | Business rules |
 |---|---|---|---|
 | FR-CAT-001 | Must | US-PL-001 | BR-PL-004 |
-| FR-LIC-001 | Must | US-PL-013 | BR-PL-006 |
+| FR-LIC-001 | Must | US-PL-012 | BR-PL-006 |
 | FR-LIC-002 | Must | US-PL-009 | BR-PL-006, BR-PL-010 |
 | FR-LIC-003 | Must | US-PL-001 | BR-PL-001, BR-PL-002, BR-PL-003, BR-PL-004, BR-PL-007 |
 | FR-LIC-004 | Must | US-PL-003, US-PL-004 | BR-PL-001, BR-PL-003, BR-PL-004, BR-PL-007 |
@@ -952,16 +906,15 @@ All user stories belong to the Product License bounded context.
 | FR-LIC-007 | Must | US-PL-006 | BR-PL-001, BR-PL-005 |
 | FR-LIC-008 | Must | US-PL-007 | BR-PL-006, BR-PL-009 |
 | FR-LIC-009 | Should | US-PL-008 | BR-PL-009 |
-| FR-LIC-010 | Must | US-PL-012 | BR-PL-008 |
+| FR-LIC-010 | Must | US-PL-011 | BR-PL-008 |
 | FR-CHG-001 | Must | US-PL-001 | BR-PL-001, BR-PL-011 |
 | FR-CHG-002 | Must | US-PL-002 | BR-PL-011 |
 | FR-CHG-003 | Must | US-PL-002 | BR-PL-001, BR-PL-002, BR-PL-007, BR-PL-012 |
-| FR-CHG-004 | Must | US-PL-014 | BR-PL-001, BR-PL-012 |
-| FR-CHG-005 | Must | US-PL-014 | BR-PL-011 |
-| FR-CHG-006 | Must | US-PL-014 | BR-PL-011 |
-| FR-ENT-001 | Must | US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
-| FR-ENT-002 | Must | US-PL-004, US-PL-011 | BR-PL-006, BR-PL-008, BR-PL-010 |
-| FR-AUD-001 | Must | US-PL-013 | BR-PL-009 |
+| FR-CHG-004 | Must | US-PL-013 | BR-PL-001, BR-PL-012 |
+| FR-CHG-005 | Must | US-PL-013 | BR-PL-011 |
+| FR-CHG-006 | Must | US-PL-013 | BR-PL-011 |
+| FR-ENT-001 | Must | US-PL-004, US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
+| FR-AUD-001 | Must | US-PL-012 | BR-PL-009 |
 
 ---
 
@@ -977,7 +930,7 @@ flowchart LR
     CA(["Corporate Admin / SysAdmin"])
     CU(["Corporate User"])
     PL["Product License Service"]
-    ASK["Modules that ask<br/>Identity, Authentication, Transaction"]
+    ASK["Modules that ask<br/>Transaction"]
     CO["Corporate"]
     AZ["Authority"]
     SUP["Notification, Audit"]
@@ -1069,9 +1022,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    ID["Identity"] -->|HasProduct| PL["Product License"]
-    AU["Authentication"] -->|HasProduct| PL
-    TX["Transaction"] -->|CheckEntitlement| PL
+    TX["Transaction"] -->|CheckEntitlement| PL["Product License"]
     PL -->|CheckPermission| AZ["Authority"]
 ```
 
@@ -1101,16 +1052,16 @@ The response contract follows §7 of the Platform Conventions: business errors u
 
 ## 11.1 Catalog, Permissions, and Error Codes
 
-**Initial catalog.** Only `API_ACCESS` is already used by another PRD [C]. The rest are proposals [P] until the bank sets its product list (OQ-03).
+**Initial catalog.** The three products are decided [C]. Their codes and feature breakdown are still proposals [P] (OQ-01).
 
 | Product | Name | Feature | Inclusion | Checked by |
 |---|---|---|---|---|
-| `API_ACCESS` | API / host-to-host access | `identity.api_client` | `INCLUDED` | Identity |
-| `PREMIUM_MFA` | Premium MFA factors | `authentication.premium_factor` | `INCLUDED` | Authentication |
-| `DOMESTIC_PAYMENT` | Domestic payments | `transaction.domestic_transfer` | `INCLUDED` | Transaction |
+| `FUND_TRANSFER` | Fund Transfer | `transaction.fund_transfer` | `INCLUDED` | Transaction |
 | | | `transaction.bulk_upload` | `OPTIONAL` | Transaction |
+| `BILLING_PAYMENT` | Billing & Payment | `transaction.billing_payment` | `INCLUDED` | Transaction (A-03) |
+| `ACCOUNT_RECEIVABLES` | Account Receivables | `transaction.account_receivables` | `INCLUDED` | Transaction (A-03) |
 
-Identity and Authentication ask per product; Transaction asks per feature, because one feature can be sold in several products.
+Callers ask per feature, not per product, so the product composition can change without changing the calling module. Billing & Payment is a product for paying the corporate's bills, not for charging license fees.
 
 | Permission | Action | Role in Authority |
 |---|---|---|
@@ -1165,13 +1116,13 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
   "corporate_status": "ACTIVE",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "admin_status": "GRANTED",
   "effective_status": "ACTIVE",
   "valid_from": "2027-01-01",
   "valid_until": "2027-12-31",
   "features": [
-    { "code": "transaction.domestic_transfer", "inclusion": "INCLUDED" },
+    { "code": "transaction.fund_transfer", "inclusion": "INCLUDED" },
     { "code": "transaction.bulk_upload", "inclusion": "OPTIONAL" }
   ],
   "agreement_ref": "PKS/CM/2026/0112",
@@ -1197,7 +1148,7 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
 {
   "change_type": "GRANT_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "base_version": "0",
   "reason": "New agreement",
   "license": {
@@ -1244,7 +1195,7 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
   "request_id": "8f0e1d2c-3b4a-4958-8776-655443322111",
   "change_type": "UPDATE_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "status": "PENDING",
   "reason": "One-year renewal",
@@ -1295,17 +1246,16 @@ All paths start with `/api/v1/license/me`. The corporate comes from the token.
 
 **API-PL-12 — Response 200 (`data`):**
 ```json
-{ "features": ["transaction.domestic_transfer", "transaction.bulk_upload"] }
+{ "features": ["transaction.fund_transfer", "transaction.bulk_upload"] }
 ```
 
 ## 11.4 Provided gRPC Contracts (`probopass.license.v1.InternalLicenseService`)
 
 | RPC | Caller | Request | Response | Status |
 |---|---|---|---|---|
-| `HasProduct` | Identity, Authentication | `corporate_id`, `product_code` | `has_product`, `reason` | [C] |
 | `CheckEntitlement` | Transaction | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
 
-Reasons when not available: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PRODUCT`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. For a feature with several inactive licenses, the reason returned is the one closest to active: suspended, not started, then expired.
+Reasons when not available: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. For a feature with several inactive licenses, the reason returned is the one closest to active: suspended, not started, then expired.
 
 ## 11.5 Required Contracts
 
@@ -1499,7 +1449,7 @@ erDiagram
 - Product and feature codes are never deleted or reused; products no longer sold become `RETIRED`.
 - New features are added to the catalog first, then the module that checks them is released.
 - Changing `INCLUDED` features immediately affects every holder of the product, so the change is reviewed by Product.
-- The history retention period is not decided yet (OQ-05).
+- The history retention period is not decided yet (OQ-03).
 
 ---
 
@@ -1525,13 +1475,13 @@ A license that is active right at approval emits `LicenseGranted` with `effectiv
 {
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_version": 1,
   "admin_status": "GRANTED",
   "effective_status": "SCHEDULED",
   "valid_from": "2027-01-01",
   "valid_until": "2027-12-31",
-  "features": ["transaction.domestic_transfer", "transaction.bulk_upload"],
+  "features": ["transaction.fund_transfer", "transaction.bulk_upload"],
   "suspension_category": null,
   "cause": "CHANGE_REQUEST",
   "cause_ref": "8f0e1d2c-3b4a-4958-8776-655443322110"
@@ -1547,7 +1497,7 @@ For EVT-PL-02, `cause` is `PERIOD` and `cause_ref` is empty; `license_version` d
 {
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "valid_until": "2027-12-31",
   "days_before": 30
 }
@@ -1561,7 +1511,7 @@ For EVT-PL-02, `cause` is `PERIOD` and `cause_ref` is empty; `license_version` d
   "request_id": "8f0e1d2c-3b4a-4958-8776-655443322110",
   "change_type": "GRANT_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "status": "APPROVED",
   "maker_identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
@@ -1760,33 +1710,12 @@ sequenceDiagram
     PL->>KF: LicenseSuspended
     KF->>NF: Notify corporate admins
     US->>TX: Create a transfer
-    TX->>PL: CheckEntitlement(transaction.domestic_transfer)
+    TX->>PL: CheckEntitlement(transaction.fund_transfer)
     PL-->>TX: allowed = false, LICENSE_SUSPENDED
     TX-->>US: Product not available
 ```
 
-## 15.5 API Client Registration
-
-```mermaid
-sequenceDiagram
-    actor AD as Corporate Admin
-    participant ID as Identity
-    participant PL as Product License
-    AD->>ID: Submit CREATE_API_CLIENT
-    ID->>PL: HasProduct(corporate_id, API_ACCESS)
-    alt Not licensed
-        PL-->>ID: has_product = false
-        ID-->>AD: ERR-CR-011
-    else No answer
-        ID-->>AD: Registration refused
-    else Licensed
-        PL-->>ID: has_product = true
-        ID-->>AD: Request PENDING
-        Note over ID,PL: Checked once more at signing
-    end
-```
-
-## 15.6 Corporate Closed
+## 15.5 Corporate Closed
 
 ```mermaid
 sequenceDiagram
@@ -1801,7 +1730,7 @@ sequenceDiagram
     PL->>KF: LicenseTerminated per license
 ```
 
-## 15.7 Three Checks on One Transaction
+## 15.6 Three Checks on One Transaction
 
 ```mermaid
 sequenceDiagram
@@ -1820,7 +1749,7 @@ sequenceDiagram
     TX-->>US: Transaction awaiting approval
 ```
 
-This order is only an illustration; the Transaction PRD decides it, including whether the license is checked again at final approval (OQ-04).
+This order is only an illustration; the Transaction PRD decides it, including whether the license is checked again at final approval (OQ-02).
 
 ---
 
@@ -1863,24 +1792,24 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 
 | ID | Aspect | Requirement | Target |
 |---|---|---|---|
-| NFR-PL-01 | Performance | `HasProduct`, `CheckEntitlement` | p99 < 50 ms |
+| NFR-PL-01 | Performance | `CheckEntitlement` | p99 < 50 ms |
 | NFR-PL-02 | Performance | Submission and approval | p99 < 500 ms |
 | NFR-PL-03 | Availability | Decision RPCs; an outage stops new transactions | 99.95% per month, same as Workflow and Authority |
-| NFR-PL-04 | Scalability | Number of corporates, products, and checks per second | TBD (OQ-06) |
+| NFR-PL-04 | Scalability | Number of corporates, products, and checks per second | TBD (OQ-04) |
 | NFR-PL-05 | Data consistency | Committed changes are visible in the next check | 100% |
 | NFR-PL-06 | Reliability | Start and end announcements emitted after the date arrives | < 15 minutes |
 | NFR-PL-07 | Data consistency | Corporate status events applied under normal conditions | < 5 seconds |
 | NFR-PL-08 | Security | Penetration tests cover self-approval and cross-corporate access | No open critical or high findings |
 | NFR-PL-09 | Auditability | Every license version has a cause and reference | 100% |
 | NFR-PL-10 | Maintainability | Every product and feature code used by other modules is in the catalog; checked in CI | 100% |
-| NFR-PL-11 | Backup, restore, and disaster recovery | RPO, RTO, and restore test schedule | TBD (OQ-07) |
+| NFR-PL-11 | Backup, restore, and disaster recovery | RPO, RTO, and restore test schedule | TBD (OQ-05) |
 
 ## 17.1 Product License-Specific Observability
 
 | Metric | Proposed alert |
 |---|---|
 | Decision RPC latency and failures | Failures > 1% in 5 minutes |
-| `UNKNOWN_PRODUCT`, `UNKNOWN_FEATURE` | One occurrence; usually a release error |
+| `UNKNOWN_FEATURE` | One occurrence; usually a release error |
 | Lagging start or end announcements | > 15 minutes |
 | Licenses ending within 7 days without a request | Daily report to Operations |
 | Event consumption lag | > 60 seconds |
@@ -1891,10 +1820,10 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 
 | ID | Type | Risk | Impact | Likelihood | Mitigation | Owner |
 |---|---|---|---|---|---|---|
-| R-01 | Business | A license ends because renewal is late, stopping the corporate's transactions | High | Medium | Two reminders and a daily report; decide on a grace period (OQ-02) | Corporate Banking Operations |
-| R-02 | Business | The bank's product list is not set | High | High | Decide OQ-03 before Transaction is implemented | Head of Product |
+| R-01 | Business | A license ends because renewal is late, so new transactions are refused at once | High | Medium | Two reminders and a daily report; there is no grace period [C] | Corporate Banking Operations |
+| R-02 | Business | The feature breakdown of each product is not set | Medium | High | Decide OQ-01 before Transaction is implemented | Head of Product |
 | R-03 | Technical | An outage of this module stops new transactions | High | Low | Decision RPCs depend only on their own database; several instances | Platform Engineering |
-| R-04 | Integration | Registered API clients or premium factors keep working after their license ends | Medium | High | Decide OQ-01; API clients cannot transact in the MVP yet | Product Owner, Security Architecture |
+| R-04 | Integration | The modules running Billing & Payment and Account Receivables are not decided, so their license checks may be missed | High | Medium | Confirm A-03 when those modules' PRDs are written | Chief Architect |
 | R-05 | Security | Licenses are treated as permissions during implementation | Medium | Medium | BR-PL-010 and integration tests for each separately | QA Lead |
 | R-06 | Data consistency | Feature codes in other modules differ from the catalog | Medium | Medium | CI check and alerts | Platform Engineering |
 | R-07 | Operational | A new corporate is not given any product | Medium | Medium | The portal shows corporates without licenses | Corporate Banking Operations |
@@ -1910,8 +1839,9 @@ All items belong to the Product License bounded context.
 | F-001 | Catalog management through the portal | Few products, and new features need a release anyway | `Product` is already a separate aggregate |
 | F-002 | Product-specific configuration and quotas | No module needs it yet | Per-feature configuration values on the license, returned by `CheckEntitlement` |
 | F-003 | Product requests from the Corporate Portal | Handled outside the system first | The corporate's request becomes input for the bank maker, not a replacement for dual control |
-| F-004 | Bundles of several products | No product list yet (OQ-03) | One request with many licenses |
+| F-004 | Bundles of several products | Only three products so far | One request with many licenses |
 | F-005 | Trials and automatic renewal | No commercial policy yet | A new cause in the history |
+| F-006 | Initial products inside onboarding | Submitted separately for now (D-07) | Onboarding only needs to trigger a license request after the corporate is registered |
 
 ---
 
@@ -1924,11 +1854,11 @@ All items belong to the Product License bounded context.
 | D-01 | Product Catalog is part of this service in the MVP, as a separate aggregate | Confirmed | §5.3 |
 | D-02 | Licenses are separate from user permissions | Confirmed | BR-PL-010 |
 | D-03 | Fixed dual control: one maker and one signer, enforced in this module | Confirmed | BR-PL-001 |
-| D-04 | `HasProduct` is provided for Identity and Authentication, used outside the login path | Confirmed | §6.2 |
+| D-04 | MVP products: Fund Transfer, Billing & Payment, and Account Receivables. API clients and premium MFA factors are not products, so they need no license | Confirmed | §11.1 |
 | D-05 | Only the bank manages licenses; corporates only view them | Proposed | §8.2 |
-| D-06 | Every transaction type requires a licensed feature | Proposed | FR-ENT-002 |
-| D-07 | Licenses are granted through a separate request after the corporate is registered, not inside onboarding | Pending | OQ-08 |
-| D-08 | There is no grace period after a license ends | Pending | OQ-02 |
+| D-06 | Every transaction type requires a licensed feature | Proposed | FR-ENT-001 |
+| D-07 | Licenses are granted through a separate request after the corporate is registered, not inside onboarding | Confirmed | F-006 |
+| D-08 | There is no grace period after a license ends | Confirmed | FR-LIC-008 |
 
 ## 20.2 Architectural Decisions
 
@@ -1943,28 +1873,25 @@ All items belong to the Product License bounded context.
 
 | ID | Assumption | Consequence if wrong |
 |---|---|---|
-| A-01 | "Product Licensing" in the Identity and Authentication PRDs is this module | The §6 relationships are remapped |
-| A-02 | Commercial agreements are managed outside the platform | The agreement reference must be validated with another system |
-| A-03 | All corporates use Asia/Jakarta dates | A time zone is stored per corporate |
+| A-01 | Commercial agreements are managed outside the platform | The agreement reference must be validated with another system |
+| A-02 | All corporates use Asia/Jakarta dates | A time zone is stored per corporate |
+| A-03 | All three products are processed by the Transaction Module | The feature code prefix and the list of RPC callers are adjusted |
 
 | ID | Question | Interim proposal |
 |---|---|---|
-| OQ-01 | Must registered API clients and premium MFA factors stop when their license is suspended or ends? | MFA factors keep working so login security does not drop. For API clients, their transactions are refused through an `API_ACCESS` check, once Transaction supports host-to-host |
-| OQ-02 | Is a grace period needed after the end date? | No; reminders at 30 and 7 days |
-| OQ-03 | What is the official list of products and features the bank sells, including which MFA factors are premium? | The §11.1 catalog |
-| OQ-04 | What happens to in-flight transactions when a license stops? | Transactions already created may finish; new ones are refused. To be set in the Transaction PRD |
-| OQ-05 | How long is license history kept? | Not deleted until Compliance decides |
-| OQ-06 | What are the number of corporates and the peak check load? | TBD |
-| OQ-07 | What are the RPO and RTO targets? | TBD |
-| OQ-08 | Are initial products also submitted during onboarding? (OQ-03 of the Corporate PRD) | No; a separate request after `CorporateRegistered`, so a license failure does not hold up onboarding |
+| OQ-01 | What are the features of each product, and which are optional? | The §11.1 catalog |
+| OQ-02 | What happens to in-flight transactions when a license stops? | Transactions already created may finish; new ones are refused. To be set in the Transaction PRD |
+| OQ-03 | How long is license history kept? | Not deleted until Compliance decides |
+| OQ-04 | What are the number of corporates and the peak check load? | TBD |
+| OQ-05 | What are the RPO and RTO targets? | TBD |
 
 ## 20.4 Changes Needed in Other PRDs
 
 | PRD | Section | Change |
 |---|---|---|
-| Authentication | §6.2 | State `HasProduct(corporate_id, "PREMIUM_MFA")`, which factors are premium, and that ordinary factors can still be registered when this module is unavailable |
-| Identity | §6.2, §7.4 | The `HasProduct` contract already matches; the name "Product Licensing" can be aligned to Product License |
-| Corporate | D-10, OQ-03 | Close once OQ-08 in this document is decided |
+| Authentication | §2, §6.2 | Remove the Product Licensing relationship and the license check for premium MFA factors (D-04) |
+| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Remove the `HasProduct` check, `ProductLicensingPort`, and `ERR-CR-011`; API client registration no longer needs a license (D-04) |
+| Corporate | D-10 | Already closed in v0.3.0: initial products are not part of onboarding |
 | Authority | §11.1 | The `license.*` permissions are added to the role catalog (v0.3.0) |
 
 ---
@@ -1974,6 +1901,7 @@ All items belong to the Product License bounded context.
 | Version | Date | Author | Changes |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the three MVP products; removed the API and premium MFA products with `HasProduct`; decided on no grace period and no initial products in onboarding |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

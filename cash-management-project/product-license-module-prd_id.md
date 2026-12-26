@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Product License — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -38,11 +38,11 @@
 
 Modul Product License adalah sumber kebenaran tunggal atas **produk bank yang boleh dipakai setiap korporasi**: produk apa, dengan fitur apa, dan sampai kapan. Modul lain bertanya kepada modul ini sebelum membuka kapabilitas yang berlisensi.
 
-Dokumen ini adalah bagian terakhir dari tiga PRD: Corporate, Authority, dan Product License. PRD Identity dan Autentikasi menyebut konteks yang sama sebagai "Product Licensing". Nama teknis modul ini disingkat menjadi `license` pada path, paket gRPC, event, dan izin.
+Dokumen ini adalah bagian terakhir dari tiga PRD: Corporate, Authority, dan Product License. Produk yang dikelola pada MVP adalah **Fund Transfer**, **Billing & Payment**, dan **Account Receivables**. Nama teknis modul ini disingkat menjadi `license` pada path, paket gRPC, event, dan izin.
 
 ## Latar Belakang dan Masalah
 
-Identity sudah mensyaratkan `HasProduct` sebelum API client didaftarkan, dan Autentikasi mensyaratkan pemeriksaan lisensi untuk faktor MFA premium. Belum ada modul yang menjawab keduanya. Tanpa modul ini, hak komersial akan ditulis langsung di kode atau disamakan dengan izin pengguna, sehingga bank tidak dapat menghentikan satu produk tanpa menyentuh hak setiap orang.
+Bank menjual beberapa produk cash management, dan tidak setiap korporasi memiliki semuanya. Saat ini belum ada modul yang mencatat produk milik setiap korporasi beserta masa berlakunya. Tanpa modul ini, hak komersial akan ditulis langsung di kode atau disamakan dengan izin pengguna, sehingga bank tidak dapat menghentikan satu produk tanpa menyentuh hak setiap orang.
 
 ## Prinsip Solusi
 
@@ -53,7 +53,7 @@ Identity sudah mensyaratkan `HasProduct` sebelum API client didaftarkan, dan Aut
 
 ## Batas Ruang Lingkup
 
-Modul ini **tidak** menentukan izin pengguna, limit, atau alur persetujuan transaksi; tidak menghitung harga, tagihan, atau pemakaian produk; tidak memproses transaksi; dan tidak mengelola data korporasi.
+Modul ini **tidak** menentukan izin pengguna, limit, atau alur persetujuan transaksi; tidak menghitung harga lisensi, penagihannya, atau pemakaian produk; tidak memproses transaksi; dan tidak mengelola data korporasi.
 
 ## Target Pengguna
 
@@ -103,15 +103,14 @@ flowchart TB
     B --> B3["Masa berlaku dan pengingat"]
     C --> C1["Dual control"]
     C --> C2["Histori"]
-    D --> D1["Produk tersedia?"]
-    D --> D2["Fitur tersedia?"]
+    D --> D1["Fitur tersedia?"]
 ```
 
 ## 2.2 Klasifikasi dan Prioritas
 
 | Kapabilitas | Jenis | Tahap | Alasan |
 |---|---|---|---|
-| Keputusan entitlement | Supporting | MVP | Sudah disyaratkan Identity dan Autentikasi |
+| Keputusan entitlement | Supporting | MVP | Tanpa ini lisensi tidak ditegakkan |
 | Pemberian, perubahan, dan perpanjangan | Supporting | MVP | Sumber dari setiap keputusan |
 | Suspensi, reaktivasi, dan pengakhiran | Supporting | MVP | Bank harus dapat menghentikan satu produk |
 | Masa berlaku dan pengingat | Supporting | MVP | Lisensi terikat perjanjian |
@@ -145,9 +144,7 @@ flowchart TB
 | Bank Administrator | Manusia | Bank Administration Portal. Maker atau signer perubahan lisensi |
 | Corporate Admin, Corporate SysAdmin | Manusia | Corporate Portal. Melihat lisensi korporasinya |
 | Corporate User | Manusia | Corporate Portal. Menu mengikuti fitur yang tersedia |
-| Identity Module | Sistem | Memeriksa `API_ACCESS` saat pendaftaran API client |
-| Authentication Module | Sistem | Memeriksa lisensi saat pendaftaran faktor MFA premium |
-| Transaction Module | Sistem | Memeriksa fitur untuk jenis transaksi |
+| Transaction Module | Sistem | Memeriksa fitur sebelum transaksi dibuat |
 | Corporate Module | Sistem | Memancarkan status korporasi |
 | Authority Module | Sistem | Menjawab izin Bank Administrator dan admin korporasi |
 | Notification Module, Audit Module | Sistem | Pelanggan event |
@@ -187,7 +184,7 @@ flowchart TB
 
 | Istilah | Definisi | Konteks dan hubungan | Jangan disamakan dengan |
 |---|---|---|---|
-| **Product (Produk)** | Layanan bank yang ditawarkan, misalnya `API_ACCESS` | Didefinisikan di katalog; memuat fitur | Rekening atau jenis transaksi |
+| **Product (Produk)** | Layanan bank yang ditawarkan, misalnya `FUND_TRANSFER` | Didefinisikan di katalog; memuat fitur | Rekening atau jenis transaksi |
 | **Fitur** | Kapabilitas terkecil yang dapat dibuka oleh produk | Termasuk otomatis (`INCLUDED`) atau dipilih (`OPTIONAL`) | Izin pengguna |
 | **License (Lisensi)** | Hak satu korporasi memakai satu produk selama masa berlaku tertentu | Diberikan lewat dual control | Izin atau peran pengguna |
 | **Entitlement** | Fitur yang saat ini boleh dipakai korporasi, dihitung dari lisensinya | Tidak disimpan | Lisensi, yang tetap ada walaupun disuspensi |
@@ -201,7 +198,7 @@ flowchart TB
 
 | Pertanyaan | Pemilik jawaban | Contoh |
 |---|---|---|
-| Bolehkah **korporasi** memakai fitur ini? | Product License | ACME memiliki produk transfer domestik |
+| Bolehkah **korporasi** memakai fitur ini? | Product License | ACME memiliki produk Fund Transfer |
 | Bolehkah **orang** ini melakukan aksi ini? | Authority | Budi memegang `payment_maker` dengan limit Rp500 juta |
 | Siapa yang harus menyetujui **transaksi** ini? | Workflow | Budi ditugaskan sebagai Maker, Sari sebagai Signer |
 
@@ -232,7 +229,7 @@ Ketiganya harus terpenuhi. Mengakhiri lisensi tidak menghapus peran atau penugas
 | Dual control perubahan lisensi | Di dalam [C] | Harus atomik dengan perubahannya |
 | Izin pengguna memakai produk | Di luar [C] | Milik Authority |
 | Status dan data korporasi | Di luar | Milik Corporate; hanya statusnya diproyeksikan |
-| Harga, tagihan, dan kuota pemakaian | Di luar | Memerlukan data pemakaian yang tidak dimiliki modul ini |
+| Harga lisensi, penagihannya, dan kuota pemakaian | Di luar | Memerlukan data pemakaian yang tidak dimiliki modul ini |
 | Cara kerja fitur | Di luar | Milik modul yang menyediakan fitur |
 
 ## 5.3 Justifikasi Batasan
@@ -256,8 +253,6 @@ flowchart TB
     PL["Product License Module<br/>(OHS / PL)"]
     CO["Corporate Module"]
     AZ["Authority Module"]
-    ID["Identity Module"]
-    AU["Authentication Module"]
     TX["Transaction Module"]
     NA["Notification, Audit"]
 
@@ -265,23 +260,11 @@ flowchart TB
     GW -->|REST + X-Authenticated-User| PL
     CO -->|"event status korporasi"| PL
     PL -->|"gRPC: periksa izin"| AZ
-    ID -->|"gRPC: HasProduct"| PL
-    AU -->|"gRPC: HasProduct"| PL
     TX -->|"gRPC: CheckEntitlement"| PL
     PL -->|"seluruh integration event"| NA
 ```
 
 ## 6.2 Relasi Konteks Secara Rinci
-
-### Product License → Identity
-**Relasi:** Customer/Supplier, Product License sebagai Upstream [C], disajikan sebagai Open Host Service.
-**Sinkron [C]:** `HasProduct(corporate_id, "API_ACCESS")` saat API client diajukan dan ditandatangani. Bukan saat login.
-**Bila tidak tersedia:** pendaftaran API client ditolak; aksi lain tetap berjalan [C].
-
-### Product License → Authentication
-**Relasi:** Customer/Supplier, Product License sebagai Upstream [C].
-**Sinkron:** `HasProduct(corporate_id, "PREMIUM_MFA")` saat faktor premium didaftarkan, bukan saat login [C]. Kode produknya usulan [P].
-**Bila tidak tersedia:** pendaftaran faktor premium ditolak; faktor biasa dan login tidak terpengaruh [P].
 
 ### Product License → Transaction
 **Relasi:** Customer/Supplier, Product License sebagai Upstream.
@@ -298,6 +281,8 @@ flowchart TB
 
 ### Product License → Notification, Audit
 **Relasi:** Published Language. Kegagalan konsumen tidak membatalkan perubahan lisensi.
+
+Identity dan Authentication tidak memeriksa lisensi [C]: API client dan faktor MFA bukan produk yang dijual (D-04).
 
 Tidak ada relasi Partnership maupun Shared Kernel. Workflow tidak memerlukan lisensi; konfigurasi untuk produk yang belum dilisensikan tidak berbahaya karena Transaction tetap menolaknya.
 
@@ -386,7 +371,7 @@ Entitlement bukan aggregate. Ia hasil perhitungan dari lisensi, produk, tanggal,
 
 | Value Object | Aturan |
 |---|---|
-| `ProductCode` | Huruf besar, misalnya `API_ACCESS` |
+| `ProductCode` | Huruf besar, misalnya `FUND_TRANSFER` |
 | `FeatureCode` | `<modul>.<fitur>`, ditetapkan modul penyedia fitur |
 | `Inclusion` | `INCLUDED`, `OPTIONAL` |
 | `ValidityPeriod` | Tanggal akhir boleh kosong, artinya tanpa batas |
@@ -434,7 +419,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-LIC-001: Melihat Lisensi Korporasi
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Bank Administrator  
 **Deskripsi:** Mencari lisensi menurut korporasi, produk, status efektif, atau tanggal akhir.  
-**Aturan bisnis:** BR-PL-006 · **User story:** US-PL-013  
+**Aturan bisnis:** BR-PL-006 · **User story:** US-PL-012  
 **Prasyarat:** Izin `license.admin.read`.  
 **Alur utama:**
 1. Admin memasukkan filter.
@@ -540,7 +525,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 
 **Alur alternatif:** Scheduler terlambat → hanya event yang terlambat; keputusan tetap tepat.  
 **Alur pengecualian:** —  
-**Pascakondisi:** Pada MVP tidak ada masa tenggang setelah tanggal akhir (OQ-02).
+**Pascakondisi:** Pada MVP tidak ada masa tenggang setelah tanggal akhir [C].
 
 ### FR-LIC-009: Pengingat Berakhir
 **Prioritas:** Should · **Tahap:** MVP · **Aktor:** Scheduler  
@@ -558,7 +543,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-LIC-010: Mengikuti Status Korporasi
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Sistem  
 **Deskripsi:** Lisensi mengikuti keadaan korporasi tanpa pengajuan tambahan.  
-**Aturan bisnis:** BR-PL-008 · **User story:** US-PL-012  
+**Aturan bisnis:** BR-PL-008 · **User story:** US-PL-011  
 **Prasyarat:** —  
 **Alur utama:**
 1. `CorporateRegistered` → korporasi dapat dipilih saat memberi lisensi.
@@ -618,7 +603,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-CHG-004: Menolak Pengajuan
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Bank Administrator (signer)  
 **Deskripsi:** Signer menolak dengan alasan.  
-**Aturan bisnis:** BR-PL-001, BR-PL-012 · **User story:** US-PL-014  
+**Aturan bisnis:** BR-PL-001, BR-PL-012 · **User story:** US-PL-013  
 **Prasyarat:** Sama dengan FR-CHG-003.  
 **Alur utama:**
 1. Signer mengisi alasan.
@@ -631,7 +616,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-CHG-005: Membatalkan Pengajuan
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Maker pengaju  
 **Deskripsi:** Maker menarik pengajuannya sendiri.  
-**Aturan bisnis:** BR-PL-011 · **User story:** US-PL-014  
+**Aturan bisnis:** BR-PL-011 · **User story:** US-PL-013  
 **Prasyarat:** Pengajuan masih `PENDING`.  
 **Alur utama:**
 1. Maker memilih batalkan.
@@ -644,7 +629,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-CHG-006: Kedaluwarsa dan Usang
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Scheduler, sistem  
 **Deskripsi:** Pengajuan yang terlalu lama atau tidak lagi sesuai tidak dapat disetujui.  
-**Aturan bisnis:** BR-PL-011 · **User story:** US-PL-014  
+**Aturan bisnis:** BR-PL-011 · **User story:** US-PL-013  
 **Prasyarat:** Pengajuan `PENDING`.  
 **Alur utama:**
 1. Yang melewati 7 hari menjadi `EXPIRED`.
@@ -656,25 +641,10 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 
 ## 8.4 Keputusan Entitlement
 
-### FR-ENT-001: Memeriksa Produk
-**Prioritas:** Must · **Tahap:** MVP · **Aktor:** Identity, Authentication  
-**Deskripsi:** Menjawab apakah korporasi saat ini memiliki satu produk [C].  
-**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-010  
-**Prasyarat:** Pemanggil terdaftar untuk RPC ini.  
-**Alur utama:**
-1. Terima `corporate_id` dan `product_code`.
-2. Pastikan korporasi `ACTIVE`.
-3. Hitung status efektif lisensi.
-4. Kembalikan jawaban beserta alasan.
-
-**Alur alternatif:** Tidak memiliki produk bukan galat: RPC sukses dengan `has_product = false`.  
-**Alur pengecualian:** Kode tidak dikenal → `false` dengan `UNKNOWN_PRODUCT`, dan dicatat.  
-**Pascakondisi:** Hanya `ACTIVE` yang dijawab `true`.
-
-### FR-ENT-002: Memeriksa Fitur
+### FR-ENT-001: Memeriksa Fitur
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Transaction Module  
 **Deskripsi:** Menjawab apakah korporasi saat ini memiliki satu fitur, dari produk mana pun.  
-**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-011  
+**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010  
 **Prasyarat:** Pemanggil terdaftar untuk RPC ini.  
 **Alur utama:**
 1. Terima `corporate_id` dan `feature_code`.
@@ -682,7 +652,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 3. Kembalikan jawaban, alasan, dan produk sumbernya.
 
 **Alur alternatif:** Lebih dari satu lisensi memuat fitur itu → cukup satu yang `ACTIVE`.  
-**Alur pengecualian:** Kode tidak dikenal → `false` dengan `UNKNOWN_FEATURE`, dan dicatat.  
+**Alur pengecualian:** Fitur tidak tersedia bukan galat: RPC sukses dengan `allowed = false`. Kode tidak dikenal → `false` dengan `UNKNOWN_FEATURE`, dan dicatat.  
 **Pascakondisi:** Transaction tetap memeriksa Authority dan Workflow secara terpisah.
 
 ## 8.5 Audit
@@ -690,7 +660,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-AUD-001: Histori Lisensi
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Bank Administrator  
 **Deskripsi:** Mencatat setiap perubahan lisensi beserta penyebab, maker, signer, serta keadaan sebelum dan sesudah.  
-**Aturan bisnis:** BR-PL-009 · **User story:** US-PL-013  
+**Aturan bisnis:** BR-PL-009 · **User story:** US-PL-012  
 **Prasyarat:** Izin `license.admin.read`.  
 **Alur utama:**
 1. Admin membuka histori satu lisensi.
@@ -726,13 +696,13 @@ Seluruh user story berada di bounded context Product License.
 ## US-PL-001 — Memberi Produk kepada Korporasi
 **Sebagai** Bank Administrator (maker), **saya ingin** memberi produk sesuai perjanjian, **agar** korporasi dapat memakainya pada tanggal yang disepakati.
 
-**Deskripsi:** Satu pengajuan untuk satu produk.  
+**Deskripsi:** Satu pengajuan untuk satu produk, setelah korporasi terdaftar. Produk tidak diajukan di dalam onboarding.  
 **Kebutuhan:** FR-CAT-001, FR-LIC-003, FR-CHG-001  
 **Aturan bisnis:** BR-PL-001, BR-PL-002, BR-PL-003, BR-PL-007  
 **Dependency:** Corporate (`CorporateRegistered`), Authority
 
 **Kriteria Penerimaan:**
-- **Given** ACME `ACTIVE` dan belum memiliki `API_ACCESS`, **When** saya mengajukan lisensi 1 Januari sampai 31 Desember 2027, **Then** pengajuan `PENDING` dan `HasProduct` masih menjawab `false`.
+- **Given** ACME `ACTIVE` dan belum memiliki `BILLING_PAYMENT`, **When** saya mengajukan lisensi 1 Januari sampai 31 Desember 2027, **Then** pengajuan `PENDING` dan `CheckEntitlement` masih menjawab `false`.
 - **Given** lisensi disetujui pada 26 Desember 2026, **When** tanggal mulai belum tiba, **Then** status efektifnya `SCHEDULED`.
 
 **Skenario negatif:**
@@ -777,7 +747,7 @@ Seluruh user story berada di bounded context Product License.
 **Sebagai** Bank Administrator (maker), **saya ingin** menambah atau mencabut fitur opsional, **agar** lisensi mengikuti perubahan perjanjian.
 
 **Deskripsi:** Fitur bawaan tidak dapat dicabut satu per satu.  
-**Kebutuhan:** FR-LIC-004, FR-ENT-002  
+**Kebutuhan:** FR-LIC-004, FR-ENT-001  
 **Aturan bisnis:** BR-PL-003  
 **Dependency:** Transaction
 
@@ -797,7 +767,7 @@ Seluruh user story berada di bounded context Product License.
 **Dependency:** Notification
 
 **Kriteria Penerimaan:**
-- **Given** ACME memiliki dua lisensi aktif, **When** suspensi salah satunya disetujui, **Then** hanya fitur dari lisensi itu yang tidak tersedia.
+- **Given** ACME memiliki Fund Transfer dan Account Receivables yang aktif, **When** suspensi Fund Transfer disetujui, **Then** hanya fitur Fund Transfer yang tidak tersedia.
 - **Given** lisensi disuspensi, **When** reaktivasi disetujui sebelum tanggal akhir, **Then** fitur yang sama tersedia lagi dengan tanggal akhir yang sama.
 
 **Skenario negatif:**
@@ -813,7 +783,7 @@ Seluruh user story berada di bounded context Product License.
 **Dependency:** —
 
 **Kriteria Penerimaan:**
-- **Given** lisensi aktif, **When** pengakhiran disetujui, **Then** `HasProduct` menjawab `false` dan lisensi tidak dapat direaktivasi.
+- **Given** lisensi aktif, **When** pengakhiran disetujui, **Then** `CheckEntitlement` menjawab `false` dan lisensi tidak dapat direaktivasi.
 - **Given** lisensi lama sudah diakhiri, **When** produk yang sama diberikan lagi, **Then** lisensi baru dibuat dengan histori sendiri.
 
 **Skenario negatif:**
@@ -863,38 +833,22 @@ Seluruh user story berada di bounded context Product License.
 **Skenario negatif:**
 - Pengguna biasa membuka daftar lisensi → `ERR-PLR-007`.
 
-## US-PL-010 — Memeriksa Produk sebelum Membuka Kapabilitas
-**Sebagai** Identity Module / Authentication Module, **saya ingin** mengetahui apakah korporasi memiliki produk, **agar** API client dan faktor premium hanya dibuat untuk yang berhak.
-
-**Deskripsi:** Hanya saat pendaftaran, tidak pada jalur login.  
-**Kebutuhan:** FR-ENT-001  
-**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010  
-**Dependency:** Identity, Authentication
-
-**Kriteria Penerimaan:**
-- **Given** ACME memiliki `API_ACCESS` yang `ACTIVE`, **When** Identity memanggil `HasProduct`, **Then** jawabannya `true`.
-- **Given** lisensi itu disuspensi antara pengajuan dan penandatanganan, **When** Identity memeriksa lagi saat penandatanganan, **Then** jawabannya `false` dan Identity mengembalikan `ERR-CR-011`.
-
-**Skenario negatif:**
-- Service tidak tersedia → pendaftaran API client atau faktor premium ditolak; login tetap berjalan.
-- Kode produk salah ketik → `false` dengan `UNKNOWN_PRODUCT`.
-
-## US-PL-011 — Memeriksa Fitur Transaksi
+## US-PL-010 — Memeriksa Fitur Transaksi
 **Sebagai** Transaction Module, **saya ingin** mengetahui apakah jenis transaksi tersedia bagi korporasi, **agar** transaksi atas produk yang tidak dilisensikan ditolak sejak awal.
 
 **Deskripsi:** Terpisah dari pemeriksaan kewenangan pengguna.  
-**Kebutuhan:** FR-ENT-002  
+**Kebutuhan:** FR-ENT-001  
 **Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010  
 **Dependency:** Transaction, Authority
 
 **Kriteria Penerimaan:**
-- **Given** lisensi yang memuat `transaction.domestic_transfer` berstatus `ACTIVE`, **When** `CheckEntitlement` dipanggil, **Then** jawabannya `true` beserta kode produknya.
+- **Given** lisensi yang memuat `transaction.fund_transfer` berstatus `ACTIVE`, **When** `CheckEntitlement` dipanggil, **Then** jawabannya `true` beserta kode produknya.
 - **Given** pengguna memiliki `payment_maker` tetapi korporasinya tidak berlisensi, **When** pengguna membuat transfer, **Then** Transaction menolaknya karena lisensi, bukan karena izin.
 
 **Skenario negatif:**
 - Korporasi disuspensi → `false` dengan `CORPORATE_NOT_ACTIVE`.
 
-## US-PL-012 — Mengikuti Status Korporasi
+## US-PL-011 — Mengikuti Status Korporasi
 **Sebagai** Petugas operasional bank, **saya ingin** lisensi mengikuti status korporasi secara otomatis, **agar** saya tidak perlu mengubah setiap lisensi.
 
 **Deskripsi:** Dipicu event Corporate.  
@@ -909,7 +863,7 @@ Seluruh user story berada di bounded context Product License.
 **Skenario negatif:**
 - Event yang lebih lama tiba terlambat → diabaikan.
 
-## US-PL-013 — Mencari Lisensi dan Historinya
+## US-PL-012 — Mencari Lisensi dan Historinya
 **Sebagai** Bank Administrator, **saya ingin** mencari lisensi dan melihat perubahannya, **agar** pertanyaan dan sengketa dapat dijawab dengan bukti.
 
 **Deskripsi:** Histori tidak dapat diubah.  
@@ -923,7 +877,7 @@ Seluruh user story berada di bounded context Product License.
 **Skenario negatif:**
 - Lisensi tidak ada → `ERR-PL-001`.
 
-## US-PL-014 — Menolak dan Membatalkan
+## US-PL-013 — Menolak dan Membatalkan
 **Sebagai** Bank Administrator, **saya ingin** menolak usulan yang keliru, atau menarik usulan saya sendiri, **agar** lisensi yang salah tidak pernah berlaku.
 
 **Deskripsi:** Pengajuan yang tidak diputuskan akan kedaluwarsa.  
@@ -943,7 +897,7 @@ Seluruh user story berada di bounded context Product License.
 | Kebutuhan | Prioritas | User story | Aturan bisnis |
 |---|---|---|---|
 | FR-CAT-001 | Must | US-PL-001 | BR-PL-004 |
-| FR-LIC-001 | Must | US-PL-013 | BR-PL-006 |
+| FR-LIC-001 | Must | US-PL-012 | BR-PL-006 |
 | FR-LIC-002 | Must | US-PL-009 | BR-PL-006, BR-PL-010 |
 | FR-LIC-003 | Must | US-PL-001 | BR-PL-001, BR-PL-002, BR-PL-003, BR-PL-004, BR-PL-007 |
 | FR-LIC-004 | Must | US-PL-003, US-PL-004 | BR-PL-001, BR-PL-003, BR-PL-004, BR-PL-007 |
@@ -952,16 +906,15 @@ Seluruh user story berada di bounded context Product License.
 | FR-LIC-007 | Must | US-PL-006 | BR-PL-001, BR-PL-005 |
 | FR-LIC-008 | Must | US-PL-007 | BR-PL-006, BR-PL-009 |
 | FR-LIC-009 | Should | US-PL-008 | BR-PL-009 |
-| FR-LIC-010 | Must | US-PL-012 | BR-PL-008 |
+| FR-LIC-010 | Must | US-PL-011 | BR-PL-008 |
 | FR-CHG-001 | Must | US-PL-001 | BR-PL-001, BR-PL-011 |
 | FR-CHG-002 | Must | US-PL-002 | BR-PL-011 |
 | FR-CHG-003 | Must | US-PL-002 | BR-PL-001, BR-PL-002, BR-PL-007, BR-PL-012 |
-| FR-CHG-004 | Must | US-PL-014 | BR-PL-001, BR-PL-012 |
-| FR-CHG-005 | Must | US-PL-014 | BR-PL-011 |
-| FR-CHG-006 | Must | US-PL-014 | BR-PL-011 |
-| FR-ENT-001 | Must | US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
-| FR-ENT-002 | Must | US-PL-004, US-PL-011 | BR-PL-006, BR-PL-008, BR-PL-010 |
-| FR-AUD-001 | Must | US-PL-013 | BR-PL-009 |
+| FR-CHG-004 | Must | US-PL-013 | BR-PL-001, BR-PL-012 |
+| FR-CHG-005 | Must | US-PL-013 | BR-PL-011 |
+| FR-CHG-006 | Must | US-PL-013 | BR-PL-011 |
+| FR-ENT-001 | Must | US-PL-004, US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
+| FR-AUD-001 | Must | US-PL-012 | BR-PL-009 |
 
 ---
 
@@ -977,7 +930,7 @@ flowchart LR
     CA(["Corporate Admin / SysAdmin"])
     CU(["Corporate User"])
     PL["Product License Service"]
-    ASK["Modul yang bertanya<br/>Identity, Authentication, Transaction"]
+    ASK["Modul yang bertanya<br/>Transaction"]
     CO["Corporate"]
     AZ["Authority"]
     SUP["Notification, Audit"]
@@ -1069,9 +1022,7 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    ID["Identity"] -->|HasProduct| PL["Product License"]
-    AU["Authentication"] -->|HasProduct| PL
-    TX["Transaction"] -->|CheckEntitlement| PL
+    TX["Transaction"] -->|CheckEntitlement| PL["Product License"]
     PL -->|CheckPermission| AZ["Authority"]
 ```
 
@@ -1101,16 +1052,16 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 
 ## 11.1 Katalog, Izin, dan Kode Galat
 
-**Katalog awal.** Hanya `API_ACCESS` yang sudah dipakai PRD lain [C]. Sisanya usulan [P] sampai bank menetapkan daftar produknya (OQ-03).
+**Katalog awal.** Ketiga produk sudah ditetapkan [C]. Kode dan rincian fiturnya masih usulan [P] (OQ-01).
 
 | Produk | Nama | Fitur | Sifat | Diperiksa oleh |
 |---|---|---|---|---|
-| `API_ACCESS` | Akses API / host-to-host | `identity.api_client` | `INCLUDED` | Identity |
-| `PREMIUM_MFA` | Faktor MFA premium | `authentication.premium_factor` | `INCLUDED` | Authentication |
-| `DOMESTIC_PAYMENT` | Pembayaran domestik | `transaction.domestic_transfer` | `INCLUDED` | Transaction |
+| `FUND_TRANSFER` | Fund Transfer | `transaction.fund_transfer` | `INCLUDED` | Transaction |
 | | | `transaction.bulk_upload` | `OPTIONAL` | Transaction |
+| `BILLING_PAYMENT` | Billing & Payment | `transaction.billing_payment` | `INCLUDED` | Transaction (A-03) |
+| `ACCOUNT_RECEIVABLES` | Account Receivables | `transaction.account_receivables` | `INCLUDED` | Transaction (A-03) |
 
-Identity dan Authentication bertanya per produk; Transaction bertanya per fitur, karena satu fitur dapat dijual dalam beberapa produk.
+Pemanggil bertanya per fitur, bukan per produk, sehingga susunan produk dapat berubah tanpa mengubah modul pemanggil. Billing & Payment adalah produk pembayaran tagihan milik korporasi, bukan penagihan biaya lisensi.
 
 | Izin | Tindakan | Peran di Authority |
 |---|---|---|
@@ -1165,13 +1116,13 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
   "corporate_status": "ACTIVE",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "admin_status": "GRANTED",
   "effective_status": "ACTIVE",
   "valid_from": "2027-01-01",
   "valid_until": "2027-12-31",
   "features": [
-    { "code": "transaction.domestic_transfer", "inclusion": "INCLUDED" },
+    { "code": "transaction.fund_transfer", "inclusion": "INCLUDED" },
     { "code": "transaction.bulk_upload", "inclusion": "OPTIONAL" }
   ],
   "agreement_ref": "PKS/CM/2026/0112",
@@ -1197,7 +1148,7 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
 {
   "change_type": "GRANT_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "base_version": "0",
   "reason": "Perjanjian baru",
   "license": {
@@ -1244,7 +1195,7 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
   "request_id": "8f0e1d2c-3b4a-4958-8776-655443322111",
   "change_type": "UPDATE_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "status": "PENDING",
   "reason": "Perpanjangan satu tahun",
@@ -1295,17 +1246,16 @@ Seluruh path berawalan `/api/v1/license/me`. Korporasi diambil dari token.
 
 **API-PL-12 — Response 200 (`data`):**
 ```json
-{ "features": ["transaction.domestic_transfer", "transaction.bulk_upload"] }
+{ "features": ["transaction.fund_transfer", "transaction.bulk_upload"] }
 ```
 
 ## 11.4 Kontrak gRPC yang Disediakan (`probopass.license.v1.InternalLicenseService`)
 
 | RPC | Pemanggil | Request | Response | Status |
 |---|---|---|---|---|
-| `HasProduct` | Identity, Authentication | `corporate_id`, `product_code` | `has_product`, `reason` | [C] |
 | `CheckEntitlement` | Transaction | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
 
-Alasan bila tidak tersedia: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PRODUCT`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. Untuk fitur dengan beberapa lisensi yang tidak aktif, alasan yang dikembalikan adalah yang paling dekat dengan aktif: disuspensi, belum mulai, lalu berakhir.
+Alasan bila tidak tersedia: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. Untuk fitur dengan beberapa lisensi yang tidak aktif, alasan yang dikembalikan adalah yang paling dekat dengan aktif: disuspensi, belum mulai, lalu berakhir.
 
 ## 11.5 Kontrak yang Dibutuhkan
 
@@ -1499,7 +1449,7 @@ erDiagram
 - Kode produk dan fitur tidak pernah dihapus atau dipakai ulang; produk yang tidak dijual lagi diubah menjadi `RETIRED`.
 - Fitur baru didaftarkan di katalog lebih dulu, baru modul yang memeriksanya dirilis.
 - Mengubah fitur `INCLUDED` langsung memengaruhi semua pemilik produk, sehingga perubahannya ditinjau Product.
-- Masa simpan histori belum ditetapkan (OQ-05).
+- Masa simpan histori belum ditetapkan (OQ-03).
 
 ---
 
@@ -1525,13 +1475,13 @@ Lisensi yang langsung aktif saat disetujui memancarkan `LicenseGranted` dengan `
 {
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_version": 1,
   "admin_status": "GRANTED",
   "effective_status": "SCHEDULED",
   "valid_from": "2027-01-01",
   "valid_until": "2027-12-31",
-  "features": ["transaction.domestic_transfer", "transaction.bulk_upload"],
+  "features": ["transaction.fund_transfer", "transaction.bulk_upload"],
   "suspension_category": null,
   "cause": "CHANGE_REQUEST",
   "cause_ref": "8f0e1d2c-3b4a-4958-8776-655443322110"
@@ -1547,7 +1497,7 @@ Untuk EVT-PL-02, `cause` bernilai `PERIOD` dan `cause_ref` kosong; `license_vers
 {
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "valid_until": "2027-12-31",
   "days_before": 30
 }
@@ -1561,7 +1511,7 @@ Untuk EVT-PL-02, `cause` bernilai `PERIOD` dan `cause_ref` kosong; `license_vers
   "request_id": "8f0e1d2c-3b4a-4958-8776-655443322110",
   "change_type": "GRANT_LICENSE",
   "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
-  "product_code": "DOMESTIC_PAYMENT",
+  "product_code": "FUND_TRANSFER",
   "license_id": "71d0a5b2-3c4e-4f60-9a1b-2c3d4e5f6071",
   "status": "APPROVED",
   "maker_identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
@@ -1760,33 +1710,12 @@ sequenceDiagram
     PL->>KF: LicenseSuspended
     KF->>NF: Beri tahu admin korporasi
     US->>TX: Buat transfer
-    TX->>PL: CheckEntitlement(transaction.domestic_transfer)
+    TX->>PL: CheckEntitlement(transaction.fund_transfer)
     PL-->>TX: allowed = false, LICENSE_SUSPENDED
     TX-->>US: Produk tidak tersedia
 ```
 
-## 15.5 Pendaftaran API Client
-
-```mermaid
-sequenceDiagram
-    actor AD as Corporate Admin
-    participant ID as Identity
-    participant PL as Product License
-    AD->>ID: Ajukan CREATE_API_CLIENT
-    ID->>PL: HasProduct(corporate_id, API_ACCESS)
-    alt Tidak berlisensi
-        PL-->>ID: has_product = false
-        ID-->>AD: ERR-CR-011
-    else Tidak ada jawaban
-        ID-->>AD: Pendaftaran ditolak
-    else Berlisensi
-        PL-->>ID: has_product = true
-        ID-->>AD: Pengajuan PENDING
-        Note over ID,PL: Diperiksa sekali lagi saat penandatanganan
-    end
-```
-
-## 15.6 Korporasi Ditutup
+## 15.5 Korporasi Ditutup
 
 ```mermaid
 sequenceDiagram
@@ -1801,7 +1730,7 @@ sequenceDiagram
     PL->>KF: LicenseTerminated per lisensi
 ```
 
-## 15.7 Tiga Pemeriksaan pada Satu Transaksi
+## 15.6 Tiga Pemeriksaan pada Satu Transaksi
 
 ```mermaid
 sequenceDiagram
@@ -1820,7 +1749,7 @@ sequenceDiagram
     TX-->>US: Transaksi menunggu persetujuan
 ```
 
-Urutan ini hanya ilustrasi; PRD Transaction yang menetapkannya, termasuk apakah lisensi diperiksa lagi pada persetujuan akhir (OQ-04).
+Urutan ini hanya ilustrasi; PRD Transaction yang menetapkannya, termasuk apakah lisensi diperiksa lagi pada persetujuan akhir (OQ-02).
 
 ---
 
@@ -1863,24 +1792,24 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 
 | ID | Aspek | Kebutuhan | Target |
 |---|---|---|---|
-| NFR-PL-01 | Kinerja | `HasProduct`, `CheckEntitlement` | p99 < 50 ms |
+| NFR-PL-01 | Kinerja | `CheckEntitlement` | p99 < 50 ms |
 | NFR-PL-02 | Kinerja | Pengajuan dan persetujuan | p99 < 500 ms |
 | NFR-PL-03 | Ketersediaan | RPC keputusan; gangguannya menghentikan transaksi baru | 99,95% per bulan, setara Workflow dan Authority |
-| NFR-PL-04 | Skalabilitas | Jumlah korporasi, produk, dan pemeriksaan per detik | TBD (OQ-06) |
+| NFR-PL-04 | Skalabilitas | Jumlah korporasi, produk, dan pemeriksaan per detik | TBD (OQ-04) |
 | NFR-PL-05 | Konsistensi data | Perubahan yang di-commit terlihat pada pemeriksaan berikutnya | 100% |
 | NFR-PL-06 | Keandalan | Pengumuman mulai dan berakhir dipancarkan setelah tanggalnya tiba | < 15 menit |
 | NFR-PL-07 | Konsistensi data | Event status korporasi diterapkan dalam kondisi normal | < 5 detik |
 | NFR-PL-08 | Keamanan | Uji penetrasi mencakup persetujuan sendiri dan akses lintas korporasi | Tidak ada temuan kritis atau tinggi yang terbuka |
 | NFR-PL-09 | Auditabilitas | Setiap versi lisensi memiliki penyebab dan rujukan | 100% |
 | NFR-PL-10 | Maintainability | Setiap kode produk dan fitur yang dipakai modul lain ada di katalog; diperiksa di CI | 100% |
-| NFR-PL-11 | Backup, restore, dan disaster recovery | RPO, RTO, dan jadwal uji restore | TBD (OQ-07) |
+| NFR-PL-11 | Backup, restore, dan disaster recovery | RPO, RTO, dan jadwal uji restore | TBD (OQ-05) |
 
 ## 17.1 Observabilitas Khusus Product License
 
 | Metrik | Alert usulan |
 |---|---|
 | Latensi dan kegagalan RPC keputusan | Gagal > 1% dalam 5 menit |
-| `UNKNOWN_PRODUCT`, `UNKNOWN_FEATURE` | Satu kejadian; biasanya kesalahan rilis |
+| `UNKNOWN_FEATURE` | Satu kejadian; biasanya kesalahan rilis |
 | Pengumuman mulai atau berakhir yang tertinggal | > 15 menit |
 | Lisensi yang berakhir dalam 7 hari tanpa pengajuan | Laporan harian ke Operations |
 | Jeda konsumsi event | > 60 detik |
@@ -1891,10 +1820,10 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 
 | ID | Jenis | Risiko | Dampak | Kemungkinan | Mitigasi | Pemilik |
 |---|---|---|---|---|---|---|
-| R-01 | Bisnis | Lisensi berakhir karena perpanjangan terlambat, sehingga transaksi korporasi berhenti | Tinggi | Sedang | Dua pengingat dan laporan harian; putuskan masa tenggang (OQ-02) | Corporate Banking Operations |
-| R-02 | Bisnis | Daftar produk bank belum ditetapkan | Tinggi | Tinggi | Putuskan OQ-03 sebelum implementasi Transaction | Head of Product |
+| R-01 | Bisnis | Lisensi berakhir karena perpanjangan terlambat, sehingga transaksi baru langsung ditolak | Tinggi | Sedang | Dua pengingat dan laporan harian; tidak ada masa tenggang [C] | Corporate Banking Operations |
+| R-02 | Bisnis | Rincian fitur setiap produk belum ditetapkan | Sedang | Tinggi | Putuskan OQ-01 sebelum implementasi Transaction | Head of Product |
 | R-03 | Teknis | Gangguan modul ini menghentikan transaksi baru | Tinggi | Rendah | RPC keputusan hanya bergantung pada basis datanya sendiri; beberapa instance | Platform Engineering |
-| R-04 | Integrasi | API client atau faktor premium yang sudah terdaftar tetap berjalan setelah lisensinya berakhir | Sedang | Tinggi | Putuskan OQ-01; API client belum dapat bertransaksi pada MVP | Product Owner, Security Architecture |
+| R-04 | Integrasi | Modul yang menjalankan Billing & Payment dan Account Receivables belum ditentukan, sehingga pemeriksaan lisensinya dapat terlewat | Tinggi | Sedang | Pastikan A-03 saat PRD modul tersebut disusun | Chief Architect |
 | R-05 | Keamanan | Lisensi disamakan dengan izin saat implementasi | Sedang | Sedang | BR-PL-010 dan uji integrasi untuk keduanya secara terpisah | QA Lead |
 | R-06 | Konsistensi data | Kode fitur di modul lain berbeda dari katalog | Sedang | Sedang | Pemeriksaan CI dan alert | Platform Engineering |
 | R-07 | Operasional | Korporasi baru lupa diberi produk | Sedang | Sedang | Portal menampilkan korporasi tanpa lisensi | Corporate Banking Operations |
@@ -1910,8 +1839,9 @@ Seluruhnya berada di bounded context Product License.
 | F-001 | Pengelolaan katalog lewat portal | Jumlah produk sedikit dan fitur baru tetap memerlukan rilis | `Product` sudah menjadi aggregate terpisah |
 | F-002 | Konfigurasi khusus produk dan kuota | Belum ada modul yang membutuhkannya | Nilai konfigurasi per fitur pada lisensi, dikembalikan `CheckEntitlement` |
 | F-003 | Permintaan produk dari Corporate Portal | Diproses di luar sistem dahulu | Pengajuan korporasi menjadi masukan bagi maker bank, bukan pengganti dual control |
-| F-004 | Paket beberapa produk | Daftar produk belum ada (OQ-03) | Satu pengajuan dengan banyak lisensi |
+| F-004 | Paket beberapa produk | Baru tiga produk | Satu pengajuan dengan banyak lisensi |
 | F-005 | Masa percobaan dan perpanjangan otomatis | Kebijakan komersialnya belum ada | Penyebab baru di histori |
+| F-006 | Produk awal di dalam onboarding | Untuk sementara diajukan terpisah (D-07) | Onboarding cukup memanggil pengajuan lisensi setelah korporasi terdaftar |
 
 ---
 
@@ -1924,11 +1854,11 @@ Seluruhnya berada di bounded context Product License.
 | D-01 | Product Catalog menjadi bagian service ini pada MVP, sebagai aggregate terpisah | Confirmed | §5.3 |
 | D-02 | Lisensi terpisah dari izin pengguna | Confirmed | BR-PL-010 |
 | D-03 | Dual control tetap: satu maker dan satu signer, ditegakkan di modul ini | Confirmed | BR-PL-001 |
-| D-04 | `HasProduct` disediakan untuk Identity dan Authentication, dipakai di luar jalur login | Confirmed | §6.2 |
+| D-04 | Produk MVP: Fund Transfer, Billing & Payment, dan Account Receivables. API client dan faktor MFA premium bukan produk, sehingga tidak memerlukan lisensi | Confirmed | §11.1 |
 | D-05 | Lisensi hanya dikelola bank; korporasi hanya melihat | Proposed | §8.2 |
-| D-06 | Setiap jenis transaksi memerlukan fitur berlisensi | Proposed | FR-ENT-002 |
-| D-07 | Lisensi diberikan lewat pengajuan tersendiri setelah korporasi terdaftar, bukan di dalam onboarding | Pending | OQ-08 |
-| D-08 | Tidak ada masa tenggang setelah lisensi berakhir | Pending | OQ-02 |
+| D-06 | Setiap jenis transaksi memerlukan fitur berlisensi | Proposed | FR-ENT-001 |
+| D-07 | Lisensi diberikan lewat pengajuan tersendiri setelah korporasi terdaftar, bukan di dalam onboarding | Confirmed | F-006 |
+| D-08 | Tidak ada masa tenggang setelah lisensi berakhir | Confirmed | FR-LIC-008 |
 
 ## 20.2 Keputusan Arsitektur
 
@@ -1943,28 +1873,25 @@ Seluruhnya berada di bounded context Product License.
 
 | ID | Asumsi | Akibat bila salah |
 |---|---|---|
-| A-01 | "Product Licensing" di PRD Identity dan Autentikasi adalah modul ini | Relasi §6 dipetakan ulang |
-| A-02 | Perjanjian komersial dikelola di luar platform | Referensi perjanjian perlu divalidasi ke sistem lain |
-| A-03 | Semua korporasi memakai tanggal Asia/Jakarta | Zona waktu disimpan per korporasi |
+| A-01 | Perjanjian komersial dikelola di luar platform | Referensi perjanjian perlu divalidasi ke sistem lain |
+| A-02 | Semua korporasi memakai tanggal Asia/Jakarta | Zona waktu disimpan per korporasi |
+| A-03 | Ketiga produk diproses Transaction Module | Awalan kode fitur dan daftar pemanggil RPC disesuaikan |
 
 | ID | Pertanyaan | Usulan sementara |
 |---|---|---|
-| OQ-01 | Apakah API client dan faktor MFA premium yang sudah terdaftar harus berhenti saat lisensinya disuspensi atau berakhir? | Faktor MFA tetap berjalan agar keamanan login tidak turun. Untuk API client, transaksinya yang ditolak lewat pemeriksaan `API_ACCESS`, saat Transaction mendukung host-to-host |
-| OQ-02 | Perlukah masa tenggang setelah tanggal akhir? | Tidak; pengingat 30 dan 7 hari |
-| OQ-03 | Apa daftar resmi produk dan fitur yang dijual bank, termasuk faktor MFA yang disebut premium? | Katalog §11.1 |
-| OQ-04 | Bagaimana dengan transaksi yang sedang berjalan saat lisensi berhenti? | Transaksi yang sudah dibuat boleh diselesaikan; yang baru ditolak. Ditetapkan di PRD Transaction |
-| OQ-05 | Berapa lama histori lisensi disimpan? | Tidak dihapus sampai diputuskan Compliance |
-| OQ-06 | Berapa jumlah korporasi dan beban puncak pemeriksaan? | TBD |
-| OQ-07 | Berapa target RPO dan RTO? | TBD |
-| OQ-08 | Apakah produk awal ikut diajukan saat onboarding? (OQ-03 PRD Corporate) | Tidak; pengajuan tersendiri setelah `CorporateRegistered`, sehingga kegagalan lisensi tidak menahan onboarding |
+| OQ-01 | Apa rincian fitur setiap produk, dan mana yang opsional? | Katalog §11.1 |
+| OQ-02 | Bagaimana dengan transaksi yang sedang berjalan saat lisensi berhenti? | Transaksi yang sudah dibuat boleh diselesaikan; yang baru ditolak. Ditetapkan di PRD Transaction |
+| OQ-03 | Berapa lama histori lisensi disimpan? | Tidak dihapus sampai diputuskan Compliance |
+| OQ-04 | Berapa jumlah korporasi dan beban puncak pemeriksaan? | TBD |
+| OQ-05 | Berapa target RPO dan RTO? | TBD |
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
 | PRD | Bagian | Penyesuaian |
 |---|---|---|
-| Authentication | §6.2 | Sebutkan `HasProduct(corporate_id, "PREMIUM_MFA")`, faktor mana yang premium, dan bahwa faktor biasa tetap dapat didaftarkan bila modul ini tidak tersedia |
-| Identity | §6.2, §7.4 | Kontrak `HasProduct` sudah cocok; nama "Product Licensing" dapat disamakan menjadi Product License |
-| Corporate | D-10, OQ-03 | Tutup setelah OQ-08 di dokumen ini diputuskan |
+| Authentication | §2, §6.2 | Hapus relasi Product Licensing dan pemeriksaan lisensi untuk faktor MFA premium (D-04) |
+| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Hapus pemeriksaan `HasProduct`, `ProductLicensingPort`, dan `ERR-CR-011`; pendaftaran API client tidak lagi memerlukan lisensi (D-04) |
+| Corporate | D-10 | Sudah ditutup di v0.3.0: produk awal bukan bagian onboarding |
 | Authority | §11.1 | Izin `license.*` ditambahkan ke katalog peran (v0.3.0) |
 
 ---
@@ -1974,6 +1901,7 @@ Seluruhnya berada di bounded context Product License.
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan tiga produk MVP; menghapus produk API dan MFA premium beserta `HasProduct`; menetapkan tanpa masa tenggang dan tanpa produk awal di onboarding |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Corporate Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.2.0
+**Document Version:** 0.3.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -2417,7 +2417,7 @@ All items belong to the Corporate bounded context.
 | D-07 | Services communicate through gRPC and Kafka | Confirmed | §10 |
 | D-08 | Limits are enforced and usage is counted by Transaction | Proposed | FR-LIM-002 |
 | D-09 | All corporate changes in the MVP are made by the bank | Proposed | BR-CORP-002 |
-| D-10 | Product licensing is not part of onboarding in the MVP | Pending | OQ-03 |
+| D-10 | Product licensing is not part of onboarding in the MVP | Confirmed | Product License PRD, D-07 |
 
 ## 20.2 Architectural Decisions
 
@@ -2440,7 +2440,6 @@ All items belong to the Corporate bounded context.
 |---|---|---|
 | OQ-01 | May one legal entity be registered as more than one corporate? | No; one tax ID per corporate that is not closed |
 | OQ-02 | Must the CIF be validated with core banking before approval? | Not in the MVP; the signer checks the documents |
-| OQ-03 | Are initial product licenses also set during onboarding? | No; to be decided in Stage 3 (Product License PRD) |
 | OQ-04 | Where does the list of valid transaction types for limits come from? | The Transaction Module, same as OQ-08 of the Workflow PRD |
 | OQ-05 | May a corporate be suspended immediately without a signer in a fraud case? | Not in the MVP |
 | OQ-06 | May a corporate be closed while transactions are in flight? | Yes, with a warning; Transaction decides how they are resolved |
@@ -2471,6 +2470,7 @@ The other PRDs have not been changed. The following need approval and updates be
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Draft saving (FR-CHG-007); Authority consumes status events |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Confirmed that product licensing is not part of onboarding (D-10) |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
