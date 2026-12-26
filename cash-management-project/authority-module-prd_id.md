@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Authority — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.2.0
+**Versi Dokumen:** 0.3.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -1218,16 +1218,16 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 
 ## 11.1 Peran, Izin, dan Kode Galat
 
-Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah usulan sampai PRD Transaction ada (A-02), dan izin Product License ditambahkan pada Tahap 3.
+Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah usulan sampai PRD Transaction ada (A-02). Izin `license.*` berasal dari PRD Product License.
 
 | Peran | Tipe principal | Fungsi admin | Izin | Cakupan |
 |---|---|---|---|---|
-| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read` | `BANK`, `ANY_CORPORATE` |
-| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | Izin `bank_viewer` ditambah `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit` | `BANK`, `ANY_CORPORATE` |
-| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | Izin `bank_viewer` ditambah `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve` | `BANK`, `ANY_CORPORATE` |
+| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read` | `BANK`, `ANY_CORPORATE` |
+| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | Izin `bank_viewer` ditambah `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
+| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | Izin `bank_viewer` ditambah `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
-| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
-| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
+| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
+| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
 | `payment_viewer` | `CORPORATE_USER` | — | `transaction.payment.read` | `OWN_CORPORATE` |
 | `payment_maker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.create` | `OWN_CORPORATE` |
 | `payment_checker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.check` | `OWN_CORPORATE` |
@@ -2181,6 +2181,7 @@ PRD lain belum diubah untuk hal berikut:
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan pemisahan peran maker dan signer (BR-AZ-017), limit untuk Maker dan Signer (BR-AZ-018), dan limit harian gabungan (BR-AZ-019) |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Menambahkan izin `license.*` ke katalog peran |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

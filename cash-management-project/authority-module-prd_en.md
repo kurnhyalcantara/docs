@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Authority Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.2.0
+**Document Version:** 0.3.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -1218,16 +1218,16 @@ The response contract follows §7 of the Platform Conventions: business errors u
 
 ## 11.1 Roles, Permissions, and Error Codes
 
-Permission names follow the owning module's PRD. The `transaction.payment.*` permissions are proposals until the Transaction PRD exists (A-02), and Product License permissions are added in Stage 3.
+Permission names follow the owning module's PRD. The `transaction.payment.*` permissions are proposals until the Transaction PRD exists (A-02). The `license.*` permissions come from the Product License PRD.
 
 | Role | Principal type | Admin function | Permissions | Scope |
 |---|---|---|---|---|
-| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read` | `BANK`, `ANY_CORPORATE` |
-| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | `bank_viewer` permissions plus `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit` | `BANK`, `ANY_CORPORATE` |
-| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | `bank_viewer` permissions plus `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve` | `BANK`, `ANY_CORPORATE` |
+| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read` | `BANK`, `ANY_CORPORATE` |
+| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | `bank_viewer` permissions plus `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
+| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | `bank_viewer` permissions plus `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
-| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
-| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
+| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
+| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
 | `payment_viewer` | `CORPORATE_USER` | — | `transaction.payment.read` | `OWN_CORPORATE` |
 | `payment_maker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.create` | `OWN_CORPORATE` |
 | `payment_checker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.check` | `OWN_CORPORATE` |
@@ -2181,6 +2181,7 @@ The other PRDs have not been changed for the following:
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the separation of maker and signer roles (BR-AZ-017), limits for Makers and Signers (BR-AZ-018), and the combined daily limit (BR-AZ-019) |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Added the `license.*` permissions to the role catalog |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
