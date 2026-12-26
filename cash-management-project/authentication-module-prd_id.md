@@ -1,10 +1,10 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Autentikasi — Platform Corporate Banking
 
-**Versi Dokumen:** 1.0.0
+**Versi Dokumen:** 1.1.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-06-30
+**Tanggal:** 2026-12-26
 **Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity)
 
 ---
@@ -109,9 +109,9 @@ Autentikasi menyediakan kapabilitas platform berupa **Verifikasi Identitas dan P
 
 | Kapabilitas | Bounded Context yang Tepat | Alasan |
 |---|---|---|
-| Apa yang boleh diakses pengguna | Authorization / Permission Context | Menentukan aksi yang diizinkan terpisah dari memverifikasi identitas |
-| Peran apa yang dimiliki pengguna | Role Management Context | Penetapan peran adalah perhatian manajemen bisnis |
-| Produk apa yang boleh dipakai korporasi | Product Licensing Context | Lisensi adalah perhatian komersial, bukan identitas |
+| Apa yang boleh diakses pengguna | Authority Context | Menentukan aksi yang diizinkan terpisah dari memverifikasi identitas |
+| Peran apa yang dimiliki pengguna | Authority Context | Penetapan peran adalah perhatian manajemen bisnis |
+| Produk apa yang boleh dipakai korporasi | Product License Context | Lisensi adalah perhatian komersial, bukan identitas |
 | Manajemen profil pengguna | Identity Context | Data pengguna dimiliki oleh Identity, bukan Authentication |
 | Struktur korporasi | Corporate Management Context | Hierarki organisasi adalah domain bisnis |
 | Alur kerja persetujuan | Workflow Context | Persetujuan multi-pihak adalah perhatian transaksi |
@@ -364,10 +364,13 @@ Kegagalan Notification tidak menyebabkan autentikasi gagal. `SendSecureMessage` 
 **Relasi:** Authentication berada di Upstream. Seluruh peristiwa autentikasi dipancarkan secara asinkron melalui Kafka (pengiriman terjamin lewat pola outbox). Audit Context menangani penyimpanan imutabel jangka panjang dan pelaporan kepatuhan.
 
 ### Authentication ↔ Corporate Context
-**Relasi:** Corporate berada di Upstream. Authentication melakukan kueri ke Corporate untuk kebijakan MFA tingkat korporasi pada saat login. Kebijakan di-cache (TTL pendek). Jika Corporate tidak tersedia, kebijakan paling ketat diterapkan (fail secure).
+**Relasi:** Corporate berada di Upstream. Authentication melakukan kueri ke Corporate untuk kebijakan MFA tingkat korporasi pada saat login lewat `GetMfaPolicy(corporate_id)` (gRPC). Kebijakan di-cache (TTL pendek). Jika Corporate tidak tersedia, kebijakan paling ketat diterapkan (fail secure).
 
-### Authentication ↔ Product Licensing Context
-**Relasi:** Product Licensing berada di Upstream. Lisensi diperiksa pada saat pendaftaran MFA (bukan saat login) untuk menentukan ketersediaan faktor premium. Ini menghindari ketergantungan runtime yang kaku saat login.
+### Authentication ↔ Authority Context
+**Relasi:** Authority berada di Upstream. Authentication memanggil `GetRoles` setiap kali Access Token diterbitkan atau diperbarui, dan `CheckPermission` sebelum menerbitkan `client_secret`. Bila `GetRoles` gagal, token diterbitkan dengan `roles` kosong, sehingga login tetap berjalan. Bila `CheckPermission` gagal, penerbitan secret ditolak.
+
+### Authentication ↔ Product License Context
+**Relasi:** Product License berada di Upstream. Faktor premium adalah security key (FIDO2). Lisensinya diperiksa lewat `CheckEntitlement(corporate_id, "authentication.premium_factor")` hanya saat pendaftaran faktor, tidak saat login atau verifikasi MFA, sehingga login tidak bergantung pada Product License. Faktor lain tidak memerlukan lisensi. Bank Administrator tidak diperiksa karena tidak terikat korporasi.
 
 ### Authentication → Fraud/Risk Context
 **Relasi:** Authentication berada di Upstream. Authentication memancarkan event `LoginSucceeded`, `LoginFailed`, `AccountLocked`, `NewDeviceRegistered`. Fraud Context dapat merespons dengan perintah Force Logout atau penguncian akun (command masuk dari Fraud).
@@ -548,6 +551,8 @@ Kebijakan yang dapat dikonfigurasi: Izinkan semua sesi bersamaan; Batasi N (yang
 - Menyimpan public key kredensial, credential ID, dan AAGUID
 - Menginisialisasi counter ke 0 saat pendaftaran
 - Mensyaratkan flag user presence (UP); secara opsional flag user verification (UV)
+- Faktor premium: untuk pengguna korporasi, lisensi MFA Premium diperiksa sebelum pendaftaran dimulai (§6.2). Tidak berlisensi → `ERR-MFA-012`; Product License tidak tersedia → `ERR-MFA-013`
+- Security key yang sudah terdaftar tetap dapat dipakai setelah lisensi berakhir; hanya pendaftaran baru yang ditolak
 
 **FR-MFA-006: Verifikasi FIDO2/WebAuthn**
 - Membangkitkan challenge sisi server (minimum 16 byte acak)
@@ -706,7 +711,7 @@ Aturan login dengan kata sandi awal:
 ## 8.6 Manajemen Token
 
 **FR-TOKEN-001: Struktur Access Token**
-JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. Klaim `amr` (RFC 8176) berisi metode autentikasi yang dipakai pada sesi: kata sandi → `pwd`, `TOTP` → `otp`, `SMS_OTP` (kanal SMS maupun WhatsApp) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, kode pemulihan → `otp`, ditambah `mfa` bila lebih dari satu faktor dipakai. Nilainya diambil dari sesi, sehingga tetap sama setelah refresh. Token client credentials (FR-TOKEN-008) memiliki `amr` kosong (`[]`). Klaim `roles` (array string) diambil dari Authorization setiap kali Access Token diterbitkan, termasuk saat refresh; penggunaannya dibatasi §16.3.
+JWT (RFC 7519); algoritma penandatanganan per fase mengikuti FR-TOKEN-002. Klaim: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (default 15 menit, dan tidak pernah melewati `absolute_expires_at` sesi: `exp = min(iat + 15 menit, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. Klaim `amr` (RFC 8176) berisi metode autentikasi yang dipakai pada sesi: kata sandi → `pwd`, `TOTP` → `otp`, `SMS_OTP` (kanal SMS maupun WhatsApp) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, kode pemulihan → `otp`, ditambah `mfa` bila lebih dari satu faktor dipakai. Nilainya diambil dari sesi, sehingga tetap sama setelah refresh. Token client credentials (FR-TOKEN-008) memiliki `amr` kosong (`[]`). Klaim `roles` (array string) diambil dari Authority lewat `GetRoles` setiap kali Access Token diterbitkan, termasuk saat refresh, dan kosong bila panggilan itu gagal; penggunaannya dibatasi §16.3.
 
 `expires_in` pada response dihitung dari `exp - iat` (detik), bukan konstanta 900, agar jadwal refresh proaktif client (FR-SESSION-005) mengikuti masa berlaku yang sebenarnya. Bila `absolute_expires_at - iat` di bawah ambang sisa minimum (FR-SESSION-002), token tidak diterbitkan.
 
@@ -740,9 +745,9 @@ Mempublikasikan kunci publik penandatanganan di `/.well-known/jwks.json` (RFC 75
 API client didaftarkan dan dikelola siklus hidupnya oleh Identity (PRD Identity FR-CLIENT-001); Authentication memegang secret-nya.
 - **Saat `IdentityCreated` (`API_CLIENT`):** buat catatan kredensial client berstatus `PENDING_ISSUE`, tanpa secret.
 - **Tanpa maker-signer:** penerbitan dan rotasi secret cukup oleh satu admin korporasi, karena pendaftaran client-nya sudah melalui maker-signer di Identity dan secret hanya terlihat oleh admin yang menerbitkannya.
-- **Penerbitan secret:** admin korporasi memanggil `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Syarat: token AAL2, client milik korporasi pemanggil dan berstatus ACTIVE, serta izin `auth.client.secret.issue` dari Authorization (diperiksa langsung, tanpa cache). Server membangkitkan secret 32 byte acak, menyimpan hash SHA-256-nya (secret berentropi tinggi, sehingga hashing lambat tidak diperlukan), dan mengembalikan secret sekali di respons. Secret tidak dapat dibaca ulang dan tidak pernah dikirim lewat email, Notification, atau Kafka.
+- **Penerbitan secret:** admin korporasi memanggil `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Syarat: token AAL2, client milik korporasi pemanggil dan berstatus ACTIVE, serta izin `auth.client_secret.issue` dari Authority (`CheckPermission`, diperiksa langsung, tanpa cache). Server membangkitkan secret 32 byte acak, menyimpan hash SHA-256-nya (secret berentropi tinggi, sehingga hashing lambat tidak diperlukan), dan mengembalikan secret sekali di respons. Secret tidak dapat dibaca ulang dan tidak pernah dikirim lewat email, Notification, atau Kafka.
 - **Rotasi:** memanggil endpoint yang sama saat secret sudah ada menghasilkan secret baru; secret lama tetap berlaku 24 jam (dapat dikonfigurasi) lalu dicabut. Maksimal dua secret aktif per client.
-- **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `roles` dari Authorization, masa berlaku 15 menit, tanpa Refresh Token.
+- **Penerbitan token:** `POST /api/v1/auth/oauth/token` dengan `grant_type=client_credentials` dan kredensial client via HTTP Basic. Authentication memanggil `resolveClient`; `NOT_FOUND` atau `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Secret salah → `ERR-CLIENT-001` (generik). IP sumber (IP client tepercaya dari API Gateway) di luar `ip_allowlist` yang tidak kosong → `ERR-CLIENT-002`. Access Token: `sub` = `identity_id` client, `corporate_id`, `aud` = Public API, `roles` dari Authority (kosong untuk API client pada MVP), masa berlaku 15 menit, tanpa Refresh Token.
 - Memancarkan `ClientSecretIssued` / `ClientSecretRotated` (tanpa secret). Suspensi dan penonaktifan mengikuti FR-SESSION-007.
 
 ## 8.7 Aturan Bisnis
@@ -804,6 +809,7 @@ MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat ke
 - Sistem menantang key dengan challenge acak yang dibangkitkan server
 - Respons yang berhasil menyimpan kunci publik dan mengaktifkan faktor
 - Faktor muncul dalam daftar faktor MFA aktif
+- Pengguna korporasi tanpa lisensi MFA Premium ditolak (`ERR-MFA-012`) dan tetap dapat memakai faktor lain
 
 ## US-006: Lupa Kata Sandi
 **Sebagai** pengguna yang lupa kata sandinya, **saya ingin** meresetnya melalui tautan email, **agar** saya dapat memperoleh kembali akses.
@@ -1193,7 +1199,7 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
     "aal": "AAL2",
     "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
-    "corporate_id": "corp_abc123...",
+    "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
     "roles": ["payment_maker"]
   }
 }
@@ -1220,6 +1226,8 @@ Mengonfirmasi pendaftaran; mengembalikan `factor_id`, `status`, `recovery_codes`
 
 ### POST /api/v1/auth/mfa/fido2/register/begin
 Mengembalikan `enrollment_id` dan `public_key_credential_creation_options`.
+**Response 200 (code: ERR-MFA-012):** Korporasi tidak memiliki lisensi MFA Premium.
+**Response 200 (code: ERR-MFA-013):** Lisensi tidak dapat diperiksa saat ini; dapat dicoba ulang.
 
 ### POST /api/v1/auth/mfa/fido2/register/complete
 Menerima respons attestation WebAuthn. Mengembalikan `factor_id`, `status`.
@@ -1283,7 +1291,7 @@ Dari BFF Corporate Portal, oleh admin korporasi pemilik client; token wajib AAL2
 **Response 200:** `data` berisi `client_id`, `client_secret` (hanya sekali ini), `issued_at`, dan `previous_secret_expires_at` (bila rotasi).
 **Response 200 (code: ERR-CLIENT-003):** Client tidak ditemukan di korporasi pemanggil atau tidak aktif.
 **Response 200 (code: ERR-CLIENT-004):** Diperlukan MFA (AAL2).
-**Response 200 (code: ERR-CLIENT-005):** Tidak berwenang (ditolak Authorization).
+**Response 200 (code: ERR-CLIENT-005):** Tidak berwenang (ditolak Authority).
 
 ---
 
@@ -1836,7 +1844,7 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
 {
   "client_identity_id": "identity_01JA...",
   "client_id": "cli_8f3k...",
-  "corporate_id": "corp_abc123...",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "issued_by": "identity_01H7...",
   "previous_secret_expires_at": "2026-12-22T10:00:00Z",
   "occurred_at": "2026-12-21T10:00:00Z"
@@ -2364,7 +2372,7 @@ Untuk menyederhanakan operasional awal (tanpa pengelolaan keypair, JWKS, dan Vau
 
 **Ukuran Token:** Minimalkan klaim. Access Token hanya memuat nama peran (`roles`), tanpa data profil pengguna maupun izin rinci. Resource server menggunakan `identity_id` untuk melakukan kueri terhadap data otorisasi yang lebih rinci.
 
-**Batasan klaim `roles`:** peran yang dicabut masih terbawa di Access Token lama hingga token itu kedaluwarsa (maksimal 15 menit). Karena itu `roles` hanya dipakai untuk penyaringan awal; aksi sensitif seperti maker-signer wajib diperiksa langsung ke Authorization.
+**Batasan klaim `roles`:** peran yang dicabut masih terbawa di Access Token lama hingga token itu kedaluwarsa (maksimal 15 menit). Karena itu `roles` hanya dipakai untuk penyaringan awal; aksi sensitif seperti maker-signer wajib diperiksa langsung ke Authority.
 
 ## 16.4 Rotasi Refresh Token & Deteksi Penggunaan Ulang
 
@@ -2620,7 +2628,7 @@ Waktu hash 300 ms bersifat disengaja: membuat brute force mahal secara komputasi
 
 **Risiko:** Downtime Identity Context memblokir seluruh login yang memerlukan verifikasi identitas.
 **Kemungkinan:** Sedang | **Dampak:** Tinggi
-**Mitigasi:** Cache status identitas di Redis (TTL: 5 menit). Saat cache miss dan Identity tidak tersedia: kebijakan yang dapat dikonfigurasi (default: blokir login). Peringatan langsung saat Identity mengalami degradasi. Cache diinvalidasi oleh event Identity (FR-SESSION-007), sehingga suspensi dan penonaktifan tidak menunggu TTL habis. Jalur resolusi di Identity tidak bergantung pada Vault, Authorization, maupun konteks lain (PRD Identity R-004).
+**Mitigasi:** Cache status identitas di Redis (TTL: 5 menit). Saat cache miss dan Identity tidak tersedia: kebijakan yang dapat dikonfigurasi (default: blokir login). Peringatan langsung saat Identity mengalami degradasi. Cache diinvalidasi oleh event Identity (FR-SESSION-007), sehingga suspensi dan penonaktifan tidak menunggu TTL habis. Jalur resolusi di Identity tidak bergantung pada Vault, Authority, maupun konteks lain (PRD Identity R-004).
 
 ## R-004: Kompromi Kunci Penandatangan JWT
 
@@ -2707,6 +2715,7 @@ Service backend mandiri, setingkat dengan Modul Autentikasi, yang mengonsumsi `W
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 1.0.0 | 2026-06-30 | Platform Architecture Team | Draf awal |
+| 1.1.0 | 2026-12-26 | Platform Architecture Team | Menetapkan security key (FIDO2) sebagai faktor premium berlisensi; menyebut `GetMfaPolicy`, `GetRoles`, dan `CheckPermission`; nama izin penerbitan secret menjadi `auth.client_secret.issue` |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Compliance, QA Lead, Mobile Engineering Lead
 

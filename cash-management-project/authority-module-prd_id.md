@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Authority — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.3.0
+**Versi Dokumen:** 0.4.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -38,7 +38,7 @@
 
 Modul Authority adalah sumber kebenaran tunggal atas **apa yang boleh dilakukan setiap pengguna**: perannya, izin yang diperoleh dari peran itu, limit transaksinya, dan rekening yang boleh dipakainya. Modul lain bertanya kepada Authority sebelum menjalankan aksi yang sensitif.
 
-Dokumen ini adalah bagian kedua dari tiga PRD: Corporate, Authority, dan Product License. PRD Identity dan Autentikasi menyebut konteks yang sama sebagai "Authorization".
+Dokumen ini adalah bagian kedua dari tiga PRD: Corporate, Authority, dan Product License. Versi awal PRD Identity dan Autentikasi menyebut konteks ini "Authorization".
 
 ## Latar Belakang dan Masalah
 
@@ -282,11 +282,11 @@ flowchart TB
 
     BFF -->|REST| GW
     GW -->|REST + X-Authenticated-User| AZ
-    ID -->|"gRPC: periksa izin"| AZ
+    ID -->|"gRPC: periksa izin, maker/signer terakhir"| AZ
     CO -->|"gRPC: periksa izin, peran awal"| AZ
     WF -->|"gRPC: periksa izin"| AZ
     TX -->|"gRPC: kewenangan transaksi"| AZ
-    AU -->|"gRPC: GetRoles"| AZ
+    AU -->|"gRPC: GetRoles, CheckPermission"| AZ
     ID -->|"event identitas"| AZ
     CO -->|"event status korporasi"| AZ
     AC -.->|"event rekening"| AZ
@@ -308,10 +308,12 @@ flowchart TB
 ### Authority → Authentication
 **Relasi:** Customer/Supplier, Authority sebagai Upstream.
 **Sinkron [P]:** `GetRoles` saat Access Token diterbitkan atau diperbarui. Bila gagal, token diterbitkan dengan `roles` kosong: pengguna tetap login, tetapi penyaringan awal menutup endpoint admin sampai token diperbarui.
+`CheckPermission` dipanggil sebelum `client_secret` diterbitkan (`auth.client_secret.issue`).
 
 ### Identity → Authority
 **Relasi:** Identity sebagai Upstream [C]; Authority memakai Anti-Corruption Layer.
 **Asinkron:** `IdentityCreated`, `IdentityDeactivated`, `IdentityAnonymized` [C]; `IdentitySuspended`, `IdentityReactivated`, `BreakGlassBootstrapExecuted` [P].
+**Sinkron [P]:** Identity memanggil `CheckAdminRemoval` sebelum admin disuspensi atau dinonaktifkan (FR-ASG-006).
 
 ### Corporate → Authority
 **Relasi:** dua arah, sesuai §6.2 PRD Corporate.
@@ -575,7 +577,8 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 **Alur utama:**
 1. Saat pengajuan dan persetujuan, hitung keterkelolaan sesudah perubahan.
 2. Tolak bila keadaan berubah dari `COVERED` menjadi tidak.
-3. Bila hilang karena event, ubah menjadi `AT_RISK` dan pancarkan `AdministrativeCoverageChanged`.
+3. Untuk suspensi atau penonaktifan admin di Identity, `CheckAdminRemoval` menjawab `LAST_MAKER` atau `LAST_SIGNER` bila lingkup `COVERED` akan kehilangan fungsi itu; Identity lalu menolaknya.
+4. Bila hilang karena event, ubah menjadi `AT_RISK` dan pancarkan `AdministrativeCoverageChanged`.
 
 **Alur alternatif:** Lingkup yang sudah `AT_RISK` tetap dapat diperbaiki bertahap.  
 **Alur pengecualian:** Perubahan menghilangkan keterkelolaan → `ERR-AZ-006`.  
@@ -872,6 +875,7 @@ Seluruh user story berada di bounded context Authority.
 **Kriteria Penerimaan:**
 - **Given** pencabutan `corporate_sysadmin` milik Sari disetujui, **When** Sari mencoba menandatangani dengan token lama, **Then** `CheckPermission` menjawab tolak.
 - **Given** Sari adalah satu-satunya signer, **When** pencabutannya diajukan, **Then** sistem mengembalikan `ERR-AZ-006`.
+- **Given** Sari adalah satu-satunya signer, **When** Identity memanggil `CheckAdminRemoval` untuk menonaktifkannya, **Then** jawabannya `LAST_SIGNER` dan penonaktifan ditolak.
 
 **Skenario negatif:**
 - Mengajukan keadaan yang sama → `ERR-AZ-008`.
@@ -1184,11 +1188,11 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    ID["Identity"] -->|CheckPermission| AZ["Authority"]
+    ID["Identity"] -->|"CheckPermission, CheckAdminRemoval"| AZ["Authority"]
     CO["Corporate"] -->|"CheckPermission, AssignInitialRoles"| AZ
     WF["Workflow"] -->|"CheckPermission, CheckPermissions"| AZ
     TX["Transaction"] -->|CheckTransactionAuthority| AZ
-    AU["Authentication"] -->|GetRoles| AZ
+    AU["Authentication"] -->|"GetRoles, CheckPermission"| AZ
 ```
 
 Authority berada di ujung rantai: ia dipanggil banyak service, tetapi tidak memanggil siapa pun secara sinkron. Data dari modul lain diterima lewat event dan disimpan sebagai proyeksi minimum.
@@ -1226,8 +1230,8 @@ Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah us
 | `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | Izin `bank_viewer` ditambah `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
 | `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | Izin `bank_viewer` ditambah `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
-| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
-| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
+| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit`, `auth.client_secret.issue` | `OWN_CORPORATE` |
+| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve`, `auth.client_secret.issue` | `OWN_CORPORATE` |
 | `payment_viewer` | `CORPORATE_USER` | — | `transaction.payment.read` | `OWN_CORPORATE` |
 | `payment_maker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.create` | `OWN_CORPORATE` |
 | `payment_checker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.check` | `OWN_CORPORATE` |
@@ -1410,10 +1414,11 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
 
 | RPC | Pemanggil | Request | Response | Status |
 |---|---|---|---|---|
-| `CheckPermission` | Identity, Corporate, Workflow | `identity_id`, `action`, `corporate_id` (kosong untuk realm bank), `attributes` | `allowed`, `reason` | [C] |
+| `CheckPermission` | Identity, Authentication, Corporate, Workflow, Product License | `identity_id`, `action`, `corporate_id` (kosong untuk realm bank), `attributes` | `allowed`, `reason` | [C] |
 | `CheckPermissions` | Workflow | `identity_ids[]`, `action`, `corporate_id`, `attributes` | `results[]` (`identity_id`, `allowed`, `reason`) | [P] |
 | `CheckTransactionAuthority` | Transaction | `identity_id`, `corporate_id`, `action`, `transaction_type`, `currency`, `account_id` | `allowed`, `reason`, `per_transaction`, `daily`, `authority_version` | [P] |
 | `GetRoles` | Authentication | `identity_id` | `roles[]` | [P] |
+| `CheckAdminRemoval` | Identity | `identity_id` | `allowed`, `reason` (`LAST_MAKER`, `LAST_SIGNER`) | [P] |
 | `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Sukses; galat `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010`, `ERR-AZ-011` | [P] |
 
 Alasan penolakan: `UNKNOWN_IDENTITY`, `IDENTITY_NOT_ACTIVE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PERMISSION`, `NO_PERMISSION`, `OUT_OF_SCOPE`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`. Alasan hanya untuk log pemanggil dan tidak ditampilkan kepada pengguna.
@@ -2149,7 +2154,7 @@ Seluruhnya berada di bounded context Authority.
 
 | ID | Asumsi | Akibat bila salah |
 |---|---|---|
-| A-01 | "Authorization" dan "Role Management" di PRD lain adalah Authority Module | Relasi §6 dipetakan ulang |
+| A-01 | Terkonfirmasi: "Authorization" dan "Role Management" pada versi awal PRD lain adalah Authority Module | — |
 | A-02 | Nama izin transaksi mengikuti pola `transaction.payment.*` | Katalog disesuaikan sebelum Transaction dirilis |
 | A-03 | Identitas `DEACTIVATED` tidak dapat diaktifkan kembali | Pencabutan perlu dapat dipulihkan |
 
@@ -2163,15 +2168,16 @@ Seluruhnya berada di bounded context Authority.
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
-PRD lain belum diubah untuk hal berikut:
+Seluruh perubahan berikut sudah diterapkan pada 2026-12-26.
 
-| PRD | Bagian | Penyesuaian |
-|---|---|---|
-| Authentication | FR-TOKEN-001 | Sebutkan sumber klaim `roles`: `GetRoles` ke Authority, dan nilai kosong bila gagal |
-| Identity | §6.2, FR-BANK-004 | Sebutkan bahwa Authority juga memakai `IdentitySuspended`, `IdentityReactivated`, dan `BreakGlassBootstrapExecuted`, serta bahwa bootstrap dilanjutkan di Authority |
-| Identity | §7.4 | Kontrak `CheckPermission` sudah cocok; nama "Authorization" dapat disamakan menjadi Authority |
-| Workflow | OQ-05, §6.3 | Limit per pengguna dimiliki Authority; `CheckPermissions` sudah tersedia |
-| Workflow | §16.4 | Kalimat tentang seseorang yang memegang izin Corporate Admin dan SysAdmin sekaligus tidak berlaku lagi (BR-AZ-017) |
+| PRD | Bagian | Penyesuaian | Diterapkan di |
+|---|---|---|---|
+| Authentication | FR-TOKEN-001 | Sebutkan sumber klaim `roles`: `GetRoles` ke Authority, dan nilai kosong bila gagal | v1.1.0 |
+| Identity | §6.2, FR-BANK-004 | Sebutkan bahwa Authority juga memakai `IdentitySuspended`, `IdentityReactivated`, dan `BreakGlassBootstrapExecuted`, serta bahwa bootstrap dilanjutkan di Authority | v0.2.0 |
+| Identity | §7.4 | Kontrak `CheckPermission` sudah cocok; nama "Authorization" dapat disamakan menjadi Authority | v0.2.0 |
+| Identity | FR-LIFE-005 | Panggil `CheckAdminRemoval` agar maker atau signer terakhir tidak disuspensi atau dinonaktifkan | v0.2.0 |
+| Workflow | OQ-05, §6.3 | Limit per pengguna dimiliki Authority; `CheckPermissions` sudah tersedia | v0.2.0 |
+| Workflow | §16.4 | Kalimat tentang seseorang yang memegang izin Corporate Admin dan SysAdmin sekaligus tidak berlaku lagi (BR-AZ-017) | v0.2.0 |
 
 ---
 
@@ -2182,6 +2188,7 @@ PRD lain belum diubah untuk hal berikut:
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan pemisahan peran maker dan signer (BR-AZ-017), limit untuk Maker dan Signer (BR-AZ-018), dan limit harian gabungan (BR-AZ-019) |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Menambahkan izin `license.*` ke katalog peran |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | Menambahkan `CheckAdminRemoval` dan izin `auth.client_secret.issue`; penyesuaian di PRD lain sudah diterapkan |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

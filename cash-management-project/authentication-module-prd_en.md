@@ -1,10 +1,10 @@
 # Product Requirements Document
 ## Authentication Module — Corporate Banking Platform
 
-**Document Version:** 1.0.0
+**Document Version:** 1.1.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-06-30
+**Date:** 2026-12-26
 **Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD)
 
 ---
@@ -109,9 +109,9 @@ Authentication provides the platform capability of **Identity Verification and P
 
 | Capability | Correct Bounded Context | Reason |
 |---|---|---|
-| What a user can access | Authorization / Permission Context | Deciding allowed actions is separate from verifying identity |
-| Which roles a user has | Role Management Context | Role assignment is a business management concern |
-| Which products a corporate can use | Product Licensing Context | Licensing is a commercial, not identity, concern |
+| What a user can access | Authority Context | Deciding allowed actions is separate from verifying identity |
+| Which roles a user has | Authority Context | Role assignment is a business management concern |
+| Which products a corporate can use | Product License Context | Licensing is a commercial, not identity, concern |
 | User profile management | Identity Context | User data is owned by Identity, not Authentication |
 | Corporate structure | Corporate Management Context | Organizational hierarchy is a business domain |
 | Approval workflows | Workflow Context | Multi-party approval is a transaction concern |
@@ -364,10 +364,13 @@ A Notification failure does not cause authentication to fail. `SendSecureMessage
 **Relationship:** Authentication is Upstream. All authentication events are emitted asynchronously via Kafka (guaranteed delivery via outbox pattern). Audit Context handles long-term immutable storage and compliance reporting.
 
 ### Authentication ↔ Corporate Context
-**Relationship:** Corporate is Upstream. Authentication queries Corporate for corporate-level MFA policy at login time. Policies are cached (short TTL). If Corporate is unavailable, the most restrictive policy is applied (fail secure).
+**Relationship:** Corporate is Upstream. Authentication queries Corporate for corporate-level MFA policy at login time through `GetMfaPolicy(corporate_id)` (gRPC). Policies are cached (short TTL). If Corporate is unavailable, the most restrictive policy is applied (fail secure).
 
-### Authentication ↔ Product Licensing Context
-**Relationship:** Product Licensing is Upstream. License checked at MFA enrollment time (not login time) to determine if premium factors are available. Avoids hard runtime dependency at login.
+### Authentication ↔ Authority Context
+**Relationship:** Authority is Upstream. Authentication calls `GetRoles` every time an Access Token is issued or refreshed, and `CheckPermission` before issuing a `client_secret`. If `GetRoles` fails, the token is issued with empty `roles`, so login keeps working. If `CheckPermission` fails, secret issuance is refused.
+
+### Authentication ↔ Product License Context
+**Relationship:** Product License is Upstream. The premium factor is a security key (FIDO2). Its license is checked through `CheckEntitlement(corporate_id, "authentication.premium_factor")` only when the factor is enrolled, not at login or MFA verification, so login does not depend on Product License. Other factors need no license. Bank Administrators are not checked because they do not belong to a corporate.
 
 ### Authentication → Fraud/Risk Context
 **Relationship:** Authentication is Upstream. Authentication emits `LoginSucceeded`, `LoginFailed`, `AccountLocked`, `NewDeviceRegistered` events. Fraud Context may respond with Force Logout or account lock commands (inbound command from Fraud).
@@ -549,6 +552,8 @@ Configurable policies: Allow all concurrent sessions; Limit N (oldest invalidate
 - Store credential public key, credential ID, and AAGUID
 - Initialize counter to 0 at enrollment
 - Require user presence (UP) flag; optionally user verification (UV) flag
+- Premium factor: for corporate users, the Premium MFA license is checked before enrollment starts (§6.2). Not licensed → `ERR-MFA-012`; Product License unavailable → `ERR-MFA-013`
+- Security keys already enrolled keep working after the license ends; only new enrollments are refused
 
 **FR-MFA-006: FIDO2/WebAuthn Verification**
 - Generate server-side challenge (minimum 16 random bytes)
@@ -707,7 +712,7 @@ Login rules with an initial password:
 ## 8.6 Token Management
 
 **FR-TOKEN-001: Access Token Structure**
-JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. The `amr` claim (RFC 8176) lists the authentication methods used in the session: password → `pwd`, `TOTP` → `otp`, `SMS_OTP` (SMS or WhatsApp channel) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, recovery code → `otp`, plus `mfa` when more than one factor was used. It is taken from the session, so it stays the same after a refresh. Client credentials tokens (FR-TOKEN-008) have an empty `amr` (`[]`). The `roles` claim (string array) is taken from Authorization every time an Access Token is issued, including on refresh; its use is limited by §16.3.
+JWT (RFC 7519); the signing algorithm per phase follows FR-TOKEN-002. Claims: `iss`, `sub` (identity_id), `aud`, `iat`, `exp` (15 min default, and never beyond the session's `absolute_expires_at`: `exp = min(iat + 15 min, absolute_expires_at)`), `jti`, `session_id`, `aal`, `amr`, `device_id`, `roles`, `corporate_id`. The `amr` claim (RFC 8176) lists the authentication methods used in the session: password → `pwd`, `TOTP` → `otp`, `SMS_OTP` (SMS or WhatsApp channel) → `sms`, `FIDO2` → `hwk`, `PASSKEY` → `swk`, recovery code → `otp`, plus `mfa` when more than one factor was used. It is taken from the session, so it stays the same after a refresh. Client credentials tokens (FR-TOKEN-008) have an empty `amr` (`[]`). The `roles` claim (string array) is taken from Authority through `GetRoles` every time an Access Token is issued, including on refresh, and is empty when that call fails; its use is limited by §16.3.
 
 `expires_in` in the response is computed as `exp - iat` (seconds), not a constant 900, so the client's proactive refresh schedule (FR-SESSION-005) follows the real lifetime. If `absolute_expires_at - iat` is below the minimum remaining threshold (FR-SESSION-002), no token is issued.
 
@@ -741,9 +746,9 @@ Publish signing public keys at `/.well-known/jwks.json` (RFC 7517). Not availabl
 API clients are registered and their lifecycle managed by Identity (Identity PRD FR-CLIENT-001); Authentication holds their secrets.
 - **On `IdentityCreated` (`API_CLIENT`):** create a client credential record with status `PENDING_ISSUE`, without a secret.
 - **No maker-signer:** issuing and rotating a secret takes a single corporate admin, because the client's registration already went through maker-signer in Identity and the secret is only visible to the admin who issues it.
-- **Secret issuance:** a corporate admin calls `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Requirements: an AAL2 token, the client belongs to the caller's corporate and is ACTIVE, and the `auth.client.secret.issue` permission from Authorization (checked directly, uncached). The server generates a random 32-byte secret, stores its SHA-256 hash (the secret has high entropy, so slow hashing is unnecessary), and returns the secret once in the response. The secret cannot be read again and is never sent by email, Notification, or Kafka.
+- **Secret issuance:** a corporate admin calls `POST /api/v1/auth/clients/{client_id}/secret` (§11.7). Requirements: an AAL2 token, the client belongs to the caller's corporate and is ACTIVE, and the `auth.client_secret.issue` permission from Authority (`CheckPermission`, checked directly, uncached). The server generates a random 32-byte secret, stores its SHA-256 hash (the secret has high entropy, so slow hashing is unnecessary), and returns the secret once in the response. The secret cannot be read again and is never sent by email, Notification, or Kafka.
 - **Rotation:** calling the same endpoint when a secret already exists produces a new secret; the old secret stays valid for 24 hours (configurable) and is then revoked. At most two active secrets per client.
-- **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `roles` from Authorization, 15-minute lifetime, no Refresh Token.
+- **Token issuance:** `POST /api/v1/auth/oauth/token` with `grant_type=client_credentials` and client credentials via HTTP Basic. Authentication calls `resolveClient`; `NOT_FOUND` or `effective_status` ≠ ACTIVE → `ERR-CLIENT-001`. Wrong secret → `ERR-CLIENT-001` (generic). A source IP (trusted client IP from the API Gateway) outside a non-empty `ip_allowlist` → `ERR-CLIENT-002`. Access Token: `sub` = the client's `identity_id`, `corporate_id`, `aud` = Public API, `roles` from Authority (empty for API clients in the MVP), 15-minute lifetime, no Refresh Token.
 - Emits `ClientSecretIssued` / `ClientSecretRotated` (without the secret). Suspension and deactivation follow FR-SESSION-007.
 
 ## 8.7 Business Rules
@@ -805,6 +810,7 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 - System challenges key with server-generated random challenge
 - Successful response stores public key and activates factor
 - Factor appears in active MFA factors list
+- A corporate user without the Premium MFA license is rejected (`ERR-MFA-012`) and can still use other factors
 
 ## US-006: Forgot Password
 **As a** user who forgot their password, **I want to** reset it via email link, **So that** I can regain access.
@@ -1194,7 +1200,7 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
     "aal": "AAL2",
     "amr": ["pwd", "otp", "mfa"],
     "device_id": "dev_xyz789...",
-    "corporate_id": "corp_abc123...",
+    "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
     "roles": ["payment_maker"]
   }
 }
@@ -1221,6 +1227,8 @@ Confirms enrollment; returns `factor_id`, `status`, `recovery_codes` (array of 1
 
 ### POST /api/v1/auth/mfa/fido2/register/begin
 Returns `enrollment_id` and `public_key_credential_creation_options`.
+**Response 200 (code: ERR-MFA-012):** The corporate does not have a Premium MFA license.
+**Response 200 (code: ERR-MFA-013):** The license cannot be checked right now; retryable.
 
 ### POST /api/v1/auth/mfa/fido2/register/complete
 Accepts WebAuthn attestation response. Returns `factor_id`, `status`.
@@ -1284,7 +1292,7 @@ From the Corporate Portal BFF, by a corporate admin of the owning corporate; the
 **Response 200:** `data` contains `client_id`, `client_secret` (this one time only), `issued_at`, and `previous_secret_expires_at` (on rotation).
 **Response 200 (code: ERR-CLIENT-003):** Client not found in the caller's corporate or not active.
 **Response 200 (code: ERR-CLIENT-004):** MFA (AAL2) required.
-**Response 200 (code: ERR-CLIENT-005):** Not authorized (denied by Authorization).
+**Response 200 (code: ERR-CLIENT-005):** Not authorized (denied by Authority).
 
 ---
 
@@ -1837,7 +1845,7 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
 {
   "client_identity_id": "identity_01JA...",
   "client_id": "cli_8f3k...",
-  "corporate_id": "corp_abc123...",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "issued_by": "identity_01H7...",
   "previous_secret_expires_at": "2026-12-22T10:00:00Z",
   "occurred_at": "2026-12-21T10:00:00Z"
@@ -2365,7 +2373,7 @@ To simplify early operations (no keypair, JWKS, or Vault Transit management), Ph
 
 **Token Size:** Minimize claims. Access Tokens carry only role names (`roles`), with no user profile data or detailed permissions. Resource servers use `identity_id` to query more detailed authorization data.
 
-**Limits of the `roles` claim:** a revoked role is still carried by an old Access Token until that token expires (15 minutes at most). `roles` is therefore used only for initial filtering; sensitive actions such as maker-signer must be checked directly with Authorization.
+**Limits of the `roles` claim:** a revoked role is still carried by an old Access Token until that token expires (15 minutes at most). `roles` is therefore used only for initial filtering; sensitive actions such as maker-signer must be checked directly with Authority.
 
 ## 16.4 Refresh Token Rotation & Reuse Detection
 
@@ -2621,7 +2629,7 @@ The 300ms hash time is intentional: makes brute-force computationally expensive 
 
 **Risk:** Identity Context downtime blocks all logins requiring identity verification.
 **Likelihood:** Medium | **Impact:** High
-**Mitigation:** Cache identity status in Redis (TTL: 5 minutes). On cache miss with Identity unavailable: configurable policy (default: block login). Immediate alerting on Identity degradation. The cache is invalidated by Identity events (FR-SESSION-007), so suspension and deactivation do not wait for the TTL to expire. Identity's resolution path does not depend on Vault, Authorization, or other contexts (Identity PRD R-004).
+**Mitigation:** Cache identity status in Redis (TTL: 5 minutes). On cache miss with Identity unavailable: configurable policy (default: block login). Immediate alerting on Identity degradation. The cache is invalidated by Identity events (FR-SESSION-007), so suspension and deactivation do not wait for the TTL to expire. Identity's resolution path does not depend on Vault, Authority, or other contexts (Identity PRD R-004).
 
 ## R-004: JWT Signing Key Compromise
 
@@ -2708,6 +2716,7 @@ A standalone backend service, at the same level as the Authentication Module, th
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 1.0.0 | 2026-06-30 | Platform Architecture Team | Initial draft |
+| 1.1.0 | 2026-12-26 | Platform Architecture Team | Set the security key (FIDO2) as the licensed premium factor; named `GetMfaPolicy`, `GetRoles`, and `CheckPermission`; renamed the secret issuance permission to `auth.client_secret.issue` |
 
 **Review Required From:** Security Architecture, Platform Engineering, Compliance, QA Lead, Mobile Engineering Lead
 

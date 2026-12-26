@@ -1,10 +1,10 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Identity — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-21
+**Tanggal:** 2026-12-26
 **Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi)
 
 ---
@@ -43,7 +43,7 @@ Modul Autentikasi membuktikan bahwa seseorang *adalah* identitas tertentu; Modul
 
 Dalam cash management, satu identitas yang salah dibuat, tidak dinonaktifkan tepat waktu, atau kontaknya diubah tanpa kendali dapat dipakai untuk mengalihkan dana korporasi. Hal ini menuntut modul dirancang dengan:
 
-- **Dual control pada setiap perubahan** — tidak ada satu orang pun yang dapat membuat, mengubah, atau menonaktifkan identitas sendirian; setiap perubahan melalui alur **maker-signer**
+- **Dual control pada setiap perubahan** — tidak ada satu orang pun yang dapat membuat, mengubah, atau menonaktifkan identitas sendirian; setiap perubahan melalui alur **maker-signer**. Untuk admin korporasi awal, persetujuannya terjadi di Corporate saat onboarding (FR-BANK-001)
 - **Self-service korporasi** — admin korporasi mengelola penggunanya sendiri tanpa bergantung pada bank, sehingga pergantian karyawan korporasi segera tercermin di platform
 - **Ketersediaan pada jalur login** — resolusi identitas berada di jalur kritis setiap login; modul harus setangguh Modul Autentikasi
 - **Perlindungan data pribadi** — data identitas adalah data pribadi menurut UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi (UU PDP); pengumpulan, penyimpanan, akses, dan penghapusannya harus dapat dipertanggungjawabkan
@@ -115,10 +115,11 @@ Identity menyediakan kapabilitas platform berupa **Registri Principal dan Tata K
 | Verifikasi kata sandi, MFA, sesi, token | Authentication Context | Membuktikan kendali atas identitas berbeda dari mencatat identitas |
 | Penyimpanan `client_secret` API client | Authentication Context | Secret adalah kredensial; Identity hanya mencatat keberadaan dan status client |
 | Penguncian akun akibat gagal login | Authentication Context | Lockout adalah respons terhadap percobaan autentikasi, bukan status identitas |
-| Peran dan izin (termasuk hak admin maker/signer) | Authorization / Role Management Context | Menentukan aksi yang diizinkan terpisah dari keberadaan identitas |
-| Limit transaksi dan matriks persetujuan transaksi | Workflow Context | Persetujuan transaksi finansial berbasis nominal adalah proses bisnis transaksi |
+| Peran dan izin (termasuk hak admin maker/signer) | Authority Context | Menentukan aksi yang diizinkan terpisah dari keberadaan identitas |
+| Limit transaksi | Corporate Context (limit korporasi), Authority Context (limit per pengguna) | Batas nominal adalah kebijakan korporasi dan kewenangan pengguna |
+| Matriks persetujuan transaksi | Workflow Context | Persetujuan transaksi finansial berbasis nominal adalah proses bisnis transaksi |
 | Registrasi korporasi, `company_code`, rekening | Corporate Management Context | Korporasi adalah entitas bisnis tersendiri dengan siklus hidupnya sendiri |
-| Produk yang boleh dipakai korporasi (mis. API/host-to-host) | Product Licensing Context | Hak komersial bukan atribut identitas |
+| Produk yang boleh dipakai korporasi (mis. Fund Transfer) | Product License Context | Hak komersial bukan atribut identitas |
 | Pengiriman email/SMS | Notification Context | Identity hanya menyediakan kontak dan memancarkan event |
 | Penilaian fraud | Fraud/Risk Context | Fraud dapat memerintahkan suspensi, tetapi penilaiannya di luar Identity |
 | Penyimpanan audit jangka panjang | Audit Context | Identity memancarkan event; Audit menyimpan dan melaporkan |
@@ -133,14 +134,14 @@ Domain Discovery dilakukan menggunakan metodologi Event Storming, dengan menelaa
 
 | Aktor | Tipe | Pola Interaksi |
 |---|---|---|
-| Bank Administrator | Manusia | Bank Administration Portal (VPN, melalui BFF Laravel). Membuat admin korporasi pertama saat onboarding, mengelola pengguna realm bank, dan bertindak atas nama korporasi pada kondisi darurat (bank-assisted). Bertindak sebagai maker atau signer di sisi bank |
+| Bank Administrator | Manusia | Bank Administration Portal (VPN, melalui BFF Laravel). Mendaftarkan admin korporasi pertama lewat onboarding di Corporate, mengelola pengguna realm bank, dan bertindak atas nama korporasi pada kondisi darurat (bank-assisted). Bertindak sebagai maker atau signer di sisi bank |
 | Admin Korporasi — Maker | Manusia | Corporate Portal (melalui BFF Next.js). Mengusulkan pembuatan, perubahan, suspensi, reaktivasi, dan penonaktifan pengguna serta API client korporasinya |
 | Admin Korporasi — Signer | Manusia | Corporate Portal atau aplikasi Mobile Approval. Meninjau lalu menandatangani atau menolak permintaan dari maker di korporasi yang sama |
 | Corporate User | Manusia | Corporate Portal / Mobile Approval. Melihat profilnya sendiri dan memverifikasi kontak baru; tidak dapat mengubah identitasnya sendiri secara langsung |
 | API Client (Mesin) | Sistem | Didaftarkan oleh admin korporasi; diresolusi oleh Authentication saat alur OAuth2 Client Credentials |
 | Authentication Service | Sistem | Memanggil `ResolveIdentity` / `ResolveClient` (gRPC) di setiap login; berlangganan event siklus hidup identitas; memancarkan `LoginSucceeded` yang dipakai Identity untuk dormansi |
-| Corporate Management Service | Sistem | Sumber `company_code`, status korporasi, dan kebijakan administrasi korporasi; event dikonsumsi Identity |
-| Authorization Service | Sistem | Menjawab `CheckPermission` dari Identity pada setiap aksi maker-signer; berlangganan event siklus hidup identitas |
+| Corporate Management Service | Sistem | Membuat admin korporasi awal lewat `CreateInitialAdmins`; sumber `company_code`, status korporasi, dan kebijakan administrasi korporasi; event dikonsumsi Identity |
+| Authority Service | Sistem | Menjawab `CheckPermission` dari Identity pada setiap aksi maker-signer; berlangganan event siklus hidup identitas |
 | Notification Service | Sistem | Pelanggan event Identity (undangan, verifikasi kontak, permintaan menunggu tanda tangan); membaca kontak lewat `GetContactPoints` |
 | Sistem Fraud/Risiko | Sistem | Mengirim perintah suspensi identitas; berlangganan event Identity |
 | Sistem Audit | Sistem | Pelanggan event (subscriber) |
@@ -149,8 +150,8 @@ Domain Discovery dilakukan menggunakan metodologi Event Storming, dengan menelaa
 ## 3.2 Domain Event Utama yang Ditemukan (Mentah)
 
 1. Korporasi didaftarkan (dari Corporate Context)
-2. Onboarding korporasi beserta daftar admin korporasi awal diusulkan oleh Bank Administrator (maker bank)
-3. Onboarding korporasi ditandatangani oleh Bank Administrator (signer bank); kata sandi awal tiap admin dikirim
+2. Onboarding korporasi beserta daftar admin korporasi awal diusulkan di Corporate oleh Bank Administrator (maker bank)
+3. Onboarding korporasi ditandatangani di Corporate oleh Bank Administrator (signer bank); Corporate meminta Identity membuat adminnya, lalu kata sandi awal tiap admin dikirim
 4. Permintaan perubahan identitas diajukan (maker)
 5. Permintaan perubahan identitas ditandatangani (signer)
 6. Permintaan perubahan identitas ditolak
@@ -212,7 +213,7 @@ Pihak yang dapat diautentikasi: orang (pengguna korporasi atau pengguna bank) at
 **Principal Type (Tipe Principal)**
 Klasifikasi identitas yang tidak dapat diubah setelah dibuat:
 - **BANK_ADMINISTRATOR** — pengguna internal bank di realm bank; tidak terikat korporasi; MFA selalu wajib di Authentication (BR-003 PRD Autentikasi)
-- **CORPORATE_ADMIN** — pengguna korporasi yang mengelola pengguna lain di korporasinya; hak maker/signer-nya ditetapkan di Authorization Context. Tidak boleh menjalankan transaksi cash management (segregation of duties); orang yang juga bertransaksi memerlukan identitas CORPORATE_USER terpisah dengan email dan nomor ponsel yang berbeda (lihat Contact Point)
+- **CORPORATE_ADMIN** — pengguna korporasi yang mengelola pengguna lain di korporasinya; hak maker/signer-nya ditetapkan di Authority Context. Tidak boleh menjalankan transaksi cash management (segregation of duties); orang yang juga bertransaksi memerlukan identitas CORPORATE_USER terpisah dengan email dan nomor ponsel yang berbeda (lihat Contact Point)
 - **CORPORATE_USER** — pengguna korporasi yang menjalankan operasi cash management (membuat, menyetujui, melepas transaksi)
 - **API_CLIENT** — sistem milik korporasi yang memanggil Public API lewat OAuth2 Client Credentials
 
@@ -323,10 +324,11 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
 | Kata sandi, faktor MFA, `client_secret` | Kredensial dimiliki Authentication |
 | Lockout akibat gagal login | Respons keamanan atas percobaan autentikasi |
 | Sesi, token, perangkat | Status terautentikasi dimiliki Authentication |
-| Hak admin maker vs. signer, peran transaksi | Izin dimiliki dan dievaluasi Authorization; Identity hanya menanyakannya |
-| Matriks persetujuan dan limit transaksi | Workflow transaksi finansial |
+| Hak admin maker vs. signer, peran transaksi | Izin dimiliki dan dievaluasi Authority; Identity hanya menanyakannya |
+| Matriks persetujuan transaksi | Workflow Context |
+| Limit transaksi | Corporate Context (limit korporasi), Authority Context (limit per pengguna) |
 | Data korporasi, `company_code`, rekening | Corporate Management Context |
-| Lisensi produk API/host-to-host | Product Licensing Context |
+| Lisensi produk | Product License Context |
 | Pengiriman email/SMS | Notification Context |
 | Penyimpanan audit imutabel jangka panjang | Audit Context |
 
@@ -336,7 +338,7 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
 
 **Maker-signer identitas berada di Identity, bukan di Workflow Context.** Workflow Context dirancang untuk persetujuan transaksi finansial berbasis nominal dan matriks persetujuan. Perubahan identitas memiliki aturan yang berbeda (signer tidak boleh menjadi subjek, aturan admin minimum, permintaan usang) yang hanya dapat diperiksa terhadap data identitas, dan permintaan berisi data pribadi yang tidak boleh keluar dari Identity. Menempatkannya di Identity menjaga penerapan perubahan tetap atomik dalam satu transaksi basis data.
 
-**Tipe principal di Identity, hak admin di Authorization.** Identity hanya tahu bahwa seseorang adalah CORPORATE_ADMIN, cukup untuk menegakkan aturan admin minimum. Apakah admin itu boleh menjadi maker, signer, atau keduanya ditetapkan di Authorization Context. Identity menanyakannya secara sinkron ke Authorization setiap kali permintaan diajukan, ditandatangani, atau ditolak, bukan membaca `roles` di access token. Alasannya: access token berlaku hingga 15 menit, sehingga hak signer yang dicabut masih akan terbawa di token lama; untuk dual control di cash management, pencabutan hak harus langsung berlaku. Ketergantungan ini hanya ada pada aksi maker-signer yang frekuensinya rendah, tidak pada jalur login.
+**Tipe principal di Identity, hak admin di Authority.** Identity hanya tahu bahwa seseorang adalah CORPORATE_ADMIN, cukup untuk menegakkan aturan admin minimum. Apakah admin itu boleh menjadi maker atau signer (tidak keduanya, BR-AZ-017 PRD Authority) ditetapkan di Authority Context. Identity menanyakannya secara sinkron ke Authority setiap kali permintaan diajukan, ditandatangani, atau ditolak, bukan membaca `roles` di access token. Alasannya: access token berlaku hingga 15 menit, sehingga hak signer yang dicabut masih akan terbawa di token lama; untuk dual control di cash management, pencabutan hak harus langsung berlaku. Ketergantungan ini hanya ada pada aksi maker-signer yang frekuensinya rendah, tidak pada jalur login.
 
 **API client di Identity, secret di Authentication.** API client adalah principal seperti pengguna manusia: ia milik korporasi, memiliki penanggung jawab, dan perlu disuspensi saat korporasi meminta. Rahasianya adalah kredensial, sehingga dibangkitkan, disimpan, dan dirotasi oleh Authentication.
 
@@ -356,7 +358,7 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
                                   │ event korporasi (ACL + proyeksi lokal)
                                   ▼
  ┌──────────────┐   OHS/PL  ┌──────────────────────────┐   event   ┌──────────────────┐
- │Authentication│◄─────────►│      Identity Module      │◄─────────►│  Authorization   │
+ │Authentication│◄─────────►│      Identity Module      │◄─────────►│    Authority     │
  │ (Customer)   │ gRPC+event│      (Core Domain)        │CheckPerm. │  (dua arah)      │
  └──────────────┘           └──┬─────────┬─────────┬───┘           └──────────────────┘
                                │         │         │
@@ -367,7 +369,6 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
                      │ (Downstream) │ │       │ │              │
                      └──────────────┘ └───────┘ └──────────────┘
 
-  Product Licensing (Upstream) ──► diperiksa saat pendaftaran API client
   Corporate Portal BFF / Bank Administration Portal BFF ──► REST Identity (melalui API Gateway internal)
 ```
 
@@ -388,7 +389,7 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
 
 **Kata sandi awal:** saat permintaan pembuatan identitas ditandatangani, Identity memancarkan `IdentityCreated`. Authentication mengonsumsinya, membangkitkan kata sandi awal untuk identitas tersebut, lalu meneruskannya ke Notification Context untuk dikirim ke kontak pengguna baru. Identity tidak pernah melihat kata sandi itu. Ini berlaku untuk:
 - CORPORATE_USER (atau CORPORATE_ADMIN tambahan) baru, ketika signer admin korporasi menandatangani permintaan pembuatan pengguna;
-- daftar CORPORATE_ADMIN awal suatu korporasi, ketika signer Bank Administrator menandatangani permintaan onboarding korporasi. Satu permintaan onboarding dapat memuat beberapa admin baru; setiap admin menerima kata sandi awalnya sendiri.
+- daftar CORPORATE_ADMIN awal suatu korporasi, ketika Corporate memanggil `CreateInitialAdmins` setelah onboarding ditandatangani di Corporate. Satu panggilan memuat beberapa admin baru; setiap admin menerima kata sandi awalnya sendiri.
 
 Detail alur ini (pembangkitan, masa berlaku 72 jam, dan wajib ganti pada login pertama) dirinci di PRD Autentikasi (FR-PWD-008).
 
@@ -397,11 +398,20 @@ Detail alur ini (pembangkitan, masa berlaku 72 jam, dan wajib ganti pada login p
 
 Kebijakan administrasi yang dibaca dari Corporate: jumlah signer yang dibutuhkan (Fase 1: satu) dan periode dormansi bila korporasi memakai nilai di luar default (90 hari).
 
-### Identity ↔ Authorization / Role Management
+**Admin awal (sinkron, gRPC):** Corporate memanggil `ValidateInitialAdmins` saat onboarding diajukan dan disetujui, lalu `CreateInitialAdmins` setelah disetujui (FR-BANK-001). Data pribadi admin tidak pernah melewati Kafka.
+
+**Rekonsiliasi:** Identity membandingkan proyeksinya dengan `ListCorporates` di Corporate setiap hari.
+
+### Identity → Workflow
+**Relasi:** Identity berada di Upstream. Workflow memanggil `ValidateIdentities` (gRPC) untuk memeriksa sekumpulan pengguna yang ditugaskan, dan berlangganan `IdentitySuspended`, `IdentityReactivated`, dan `IdentityDeactivated`.
+
+### Identity ↔ Authority
 **Relasi:** Dua arah.
-- **Event (Identity Upstream):** Authorization berlangganan `IdentityCreated`, `IdentityDeactivated`, dan `IdentityAnonymized` untuk membuat atau membersihkan penugasan peran.
-- **Pemeriksaan izin (Authorization Upstream, Customer/Supplier):** Identity memanggil `CheckPermission(identity_id, action, corporate_id)` (gRPC internal) melalui Anti-Corruption Layer pada setiap `SubmitChangeRequest`, `SignChangeRequest`, dan `RejectChangeRequest`, dengan aksi seperti `identity.request.submit` dan `identity.request.sign`. Hasil tidak di-cache, agar pencabutan hak maker/signer langsung berlaku.
-- **Bila Authorization tidak tersedia:** aksi maker-signer ditolak (fail secure) dengan galat yang dapat dicoba ulang. Resolusi identitas untuk login tidak terpengaruh karena tidak bergantung pada Authorization.
+Nama "Authorization" pada versi sebelumnya merujuk ke modul yang sama.
+- **Event (Identity Upstream):** Authority berlangganan `IdentityCreated`, `IdentitySuspended`, `IdentityReactivated`, `IdentityDeactivated`, `IdentityAnonymized`, dan `BreakGlassBootstrapExecuted` untuk memelihara proyeksi identitas, menahan atau membersihkan kewenangan, dan mengizinkan bootstrap peran bank.
+- **Pemeriksaan izin (Authority Upstream, Customer/Supplier):** Identity memanggil `CheckPermission(identity_id, action, corporate_id)` (gRPC internal) melalui Anti-Corruption Layer pada setiap `SubmitChangeRequest`, `SignChangeRequest`, dan `RejectChangeRequest`, dengan aksi seperti `identity.request.submit` dan `identity.request.sign`. Hasil tidak di-cache, agar pencabutan hak maker/signer langsung berlaku.
+- **Pemeriksaan maker/signer terakhir:** Identity memanggil `CheckAdminRemoval(identity_id)` sebelum admin disuspensi atau dinonaktifkan (FR-LIFE-005), karena hanya Authority yang mengetahui pembagian peran.
+- **Bila Authority tidak tersedia:** aksi maker-signer ditolak (fail secure) dengan galat yang dapat dicoba ulang. Resolusi identitas untuk login tidak terpengaruh karena tidak bergantung pada Authority.
 - `roles` di access token tetap dapat dipakai API Gateway untuk penyaringan kasar (mis. hanya token dengan peran admin yang boleh mencapai endpoint admin Identity), tetapi bukan dasar keputusan maker-signer.
 
 ### Identity → Notification
@@ -413,11 +423,8 @@ Kebijakan administrasi yang dibaca dari Corporate: jumlah signer yang dibutuhkan
 ### Fraud/Risk ↔ Identity
 **Relasi:** Identity berada di Upstream untuk event (Fraud berlangganan event perubahan kontak dan penonaktifan sebagai sinyal risiko). Fraud dapat mengirim perintah `SuspendIdentity` dengan alasan `FRAUD`; perintah ini satu-satunya perubahan identitas tanpa maker-signer, karena harus berlaku seketika. Reaktivasi dari suspensi `FRAUD` hanya dapat dilakukan oleh Bank Administrator (maker-signer bank), bukan oleh admin korporasi.
 
-### Product Licensing → Identity
-**Relasi:** Product Licensing berada di Upstream. Saat permintaan pendaftaran API client diajukan, Identity memeriksa bahwa korporasi memiliki lisensi produk API/host-to-host. Pemeriksaan hanya pada pengajuan dan penandatanganan, tidak pada jalur login.
-
 ### Portal BFF → Identity
-**Relasi:** Corporate Portal BFF (Next.js) dan Bank Administration Portal BFF (Laravel) memanggil REST Identity melalui API Gateway internal dengan access token pengguna. Identity menentukan identitas, realm, dan korporasi pemanggil dari klaim token (`sub`, `corporate_id`, `aud`), tidak pernah dari body request; izin maker/signer diperiksa ke Authorization seperti di atas. Tidak ada endpoint Identity yang dapat dijangkau dari internet tanpa melalui gateway.
+**Relasi:** Corporate Portal BFF (Next.js) dan Bank Administration Portal BFF (Laravel) memanggil REST Identity melalui API Gateway internal dengan access token pengguna. Identity menentukan identitas, realm, dan korporasi pemanggil dari klaim token (`sub`, `corporate_id`, `aud`), tidak pernah dari body request; izin maker/signer diperiksa ke Authority seperti di atas. Tidak ada endpoint Identity yang dapat dijangkau dari internet tanpa melalui gateway.
 
 ---
 
@@ -505,8 +512,7 @@ Port outbound ke konteks lain:
 
 | Port | Adapter | Operasi |
 |---|---|---|
-| `AuthorizationPort` | gRPC ke Authorization | `CheckPermission(identity_id, action, corporate_id, attributes)` |
-| `ProductLicensingPort` | gRPC ke Product Licensing | `HasProduct(corporate_id, product_code)` |
+| `AuthorityPort` | gRPC ke Authority | `CheckPermission(identity_id, action, corporate_id, attributes)`, `CheckAdminRemoval(identity_id)` |
 | `SecureMessagingPort` | gRPC ke Notification | `SendSecureMessage(identity_id, contact_point, template, params)` untuk kode verifikasi |
 | `EventPublisherPort` | Outbox → Kafka | Publikasi domain event |
 
@@ -523,7 +529,7 @@ Setiap identitas memperoleh `identity_id` (UUID) saat dibuat. `identity_id` tida
 - `BANK_ADMINISTRATOR` hanya ada di realm `BANK` dan tidak memiliki `corporate_id`.
 - `CORPORATE_ADMIN`, `CORPORATE_USER`, dan `API_CLIENT` hanya ada di realm `CORPORATE` dan wajib memiliki `corporate_id`.
 - Tipe principal tidak dapat diubah. Mengubah seseorang dari admin menjadi pengguna transaksi (atau sebaliknya) dilakukan dengan menonaktifkan identitas lama dan membuat identitas baru.
-- CORPORATE_ADMIN tidak boleh menjalankan transaksi cash management. Identity memastikannya lewat `principal_type`; penegakan di layanan transaksi dilakukan oleh Authorization dan layanan hilir berdasarkan tipe tersebut.
+- CORPORATE_ADMIN tidak boleh menjalankan transaksi cash management. Identity memastikannya lewat `principal_type`; penegakan di layanan transaksi dilakukan oleh Authority dan layanan hilir berdasarkan tipe tersebut.
 
 **FR-IDN-003: Aturan Username**
 - 3–64 karakter: huruf, angka, titik, garis bawah, tanda hubung; diawali huruf atau angka.
@@ -574,13 +580,12 @@ Untuk realm bank, status efektif sama dengan status identitas. Hanya `ACTIVE` ya
 | `DEACTIVATE_IDENTITY` | Identitas atau API client | Sama seperti di atas |
 | `CREATE_API_CLIENT` | API client baru | Admin korporasi, Bank Administrator (bank-assisted) |
 | `UPDATE_API_CLIENT` | API client | Admin korporasi, Bank Administrator (bank-assisted) |
-| `ONBOARD_CORPORATE` | Daftar CORPORATE_ADMIN awal suatu korporasi | Bank Administrator |
 
 **FR-CR-002: Pengajuan Permintaan (Maker)**
 1. Identity menentukan identitas, realm, dan korporasi maker dari klaim token (`sub`, `corporate_id`), bukan dari body.
-2. Identity memanggil `CheckPermission(maker, "identity.request.submit", corporate_id, {request_type, target_principal_type})` ke Authorization. Ditolak → `ERR-CR-007`. Authorization tidak tersedia → `ERR-CR-008` (dapat dicoba ulang).
+2. Identity memanggil `CheckPermission(maker, "identity.request.submit", corporate_id, {request_type, target_principal_type})` ke Authority. Ditolak → `ERR-CR-007`. Authority tidak tersedia → `ERR-CR-008` (dapat dicoba ulang).
 3. Validasi payload sesuai tipe (format, keunikan sementara, keberadaan target, transisi status valid).
-4. Kunci permintaan tertunda: bila target sudah memiliki permintaan `PENDING` → `ERR-CR-012`. Untuk `CREATE_IDENTITY`, kunci berlaku pada pasangan (realm, username) yang diusulkan; untuk `ONBOARD_CORPORATE`, pada korporasinya.
+4. Kunci permintaan tertunda: bila target sudah memiliki permintaan `PENDING` → `ERR-CR-012`. Untuk `CREATE_IDENTITY`, kunci berlaku pada pasangan (realm, username) yang diusulkan.
 5. Simpan dengan status `PENDING`, `target_version` = versi target saat ini, dan `expires_at` = sekarang + 7 hari.
 6. Pancarkan `ChangeRequestSubmitted`.
 
@@ -638,6 +643,12 @@ Saat `CREATE_IDENTITY` ditandatangani: identitas dibuat berstatus `ACTIVE`, emai
 **FR-LIFE-005: Minimum Admin Rule**
 `SUSPEND_IDENTITY` atau `DEACTIVATE_IDENTITY` atas admin (CORPORATE_ADMIN, atau BANK_ADMINISTRATOR untuk realm bank) ditolak dengan `ERR-IDN-006` bila akan menyisakan kurang dari dua admin ACTIVE di realm tersebut. Pengecualian, karena tidak dapat ditunda: bank-assisted, suspensi Fraud, suspensi dormansi, dan penutupan korporasi. Bila pengecualian membuat korporasi memiliki kurang dari dua admin aktif, Identity memancarkan `AdminDeficitDetected` agar operasional bank menghubungi korporasi.
 
+Aturan yang sama melindungi pembagian peran: admin yang menjadi maker atau signer aktif terakhir di realm-nya tidak dapat disuspensi atau dinonaktifkan. Karena peran dimiliki Authority, Identity memanggil `CheckAdminRemoval` saat pengajuan dan sekali lagi saat penandatanganan, sebelum transaksi basis data dimulai.
+- Jawaban `LAST_MAKER` atau `LAST_SIGNER` → `ERR-IDN-006`. Penggantinya diberi peran lebih dulu, atau korporasi memakai bank-assisted.
+- Authority tidak tersedia → `ERR-CR-008` (dapat dicoba ulang).
+- Pengecualiannya sama dengan di atas; pada pengecualian, `CheckAdminRemoval` tidak dipanggil.
+- Dua perubahan yang ditandatangani hampir bersamaan masih dapat lolos sebelum Authority menerima event yang pertama. Authority mendeteksinya sebagai `AT_RISK` dan memberi tahu bank.
+
 **FR-LIFE-006: Dampak Status Korporasi**
 - `CorporateSuspended`: status identitas tidak berubah; status efektif seluruh identitas korporasi menjadi SUSPENDED. Identity memancarkan `CorporateIdentitiesSuspended` (satu event per korporasi, bukan per identitas) agar Authentication melakukan force logout massal.
 - `CorporateReactivated`: status efektif kembali mengikuti status identitas; dipancarkan `CorporateIdentitiesReactivated`.
@@ -685,7 +696,7 @@ Email dan nomor ponsel masing-masing unik secara global di antara kontak berstat
 **FR-CLIENT-001: Pendaftaran API Client**
 - Lewat `CREATE_API_CLIENT` (maker-signer) oleh admin korporasi atau bank-assisted.
 - Data: nama (unik per korporasi), deskripsi, penanggung jawab teknis (identitas CORPORATE_ADMIN atau CORPORATE_USER ACTIVE di korporasi yang sama), dan daftar CIDR IP yang diizinkan (opsional).
-- Saat pengajuan dan penandatanganan, Identity memeriksa `HasProduct(corporate_id, "API_ACCESS")` ke Product Licensing. Tidak berlisensi → `ERR-CR-011`.
+- Pendaftaran API client tidak memerlukan lisensi produk.
 - `client_id` dibangkitkan sistem saat ditandatangani (`cli_` + 24 karakter acak), unik global.
 - `IdentityCreated` dengan `principal_type = API_CLIENT` dipancarkan. Pembangkitan dan penyerahan `client_secret` menjadi tanggung jawab Authentication: secret ditampilkan sekali di Corporate Portal kepada admin korporasi, tidak pernah dikirim lewat email atau Kafka (FR-TOKEN-008 PRD Autentikasi).
 
@@ -697,12 +708,15 @@ Suspensi, reaktivasi, dan penonaktifan API client mengikuti FR-LIFE-002 s.d. FR-
 
 ## 8.6 Onboarding, Realm Bank, dan Bantuan Bank
 
-**FR-BANK-001: Onboarding Korporasi**
-1. Korporasi sudah terdaftar di Corporate Context (`CorporateRegistered` sudah diproyeksikan).
-2. Bank maker mengajukan `ONBOARD_CORPORATE` berisi paling sedikit dua CORPORATE_ADMIN (username, profil, email, ponsel) dan nomor dokumen onboarding.
-3. Bank signer menandatangani. Seluruh admin dibuat dalam satu transaksi; satu gagal (mis. email bukan unik) → semua batal.
+**FR-BANK-001: Admin Korporasi Awal**
+Onboarding diajukan dan ditandatangani di Corporate (PRD Corporate FR-ONB-001 dan FR-ONB-002). Identity tidak mengulang maker-signer; ia hanya melayani dua RPC dari Corporate.
+1. `ValidateInitialAdmins` memeriksa format dan keunikan username, email, dan ponsel, lalu mengembalikan seluruh pelanggaran (`ref`, `field`, `reason`). Pemeriksaan ini tidak memesan apa pun.
+2. `CreateInitialAdmins` mensyaratkan korporasi sudah diproyeksikan (bila belum → `CORPORATE_NOT_PROJECTED`, dapat dicoba ulang) dan ACTIVE, paling sedikit dua CORPORATE_ADMIN, serta maker dan signer bank yang berbeda.
+3. Seluruh admin dibuat dalam satu transaksi; satu gagal (mis. email bukan unik) → semua batal dan pelanggarannya dikembalikan.
 4. `IdentityCreated` dipancarkan per admin; Authentication mengirim kata sandi awal ke masing-masing.
-5. Onboarding hanya dapat dilakukan sekali per korporasi; penambahan admin berikutnya lewat `CREATE_IDENTITY` oleh admin korporasi atau bank-assisted.
+5. `onboarding_id` adalah kunci idempotensi: panggilan ulang setelah berhasil mengembalikan `identity_id` yang sama. Panggilan yang ditolak tidak disimpan, sehingga `onboarding_id` yang sama dapat dipakai lagi setelah datanya diperbaiki.
+6. Hanya satu onboarding per korporasi (`ERR-IDN-008`); penambahan admin berikutnya lewat `CREATE_IDENTITY` oleh admin korporasi atau bank-assisted.
+7. Nomor dokumen, maker, dan signer dari Corporate disimpan sebagai bukti persetujuan.
 
 **FR-BANK-002: Pengelolaan Realm Bank**
 BANK_ADMINISTRATOR dibuat, diubah, disuspensi, dan dinonaktifkan lewat maker-signer oleh Bank Administrator lain. Minimum Admin Rule berlaku untuk realm bank.
@@ -718,6 +732,7 @@ BANK_ADMINISTRATOR dibuat, diubah, disuspensi, dan dinonaktifkan lewat maker-sig
 - Hanya dapat berjalan bila realm bank memiliki kurang dari dua BANK_ADMINISTRATOR ACTIVE.
 - Membuat tepat dua BANK_ADMINISTRATOR sekaligus; wajib mencantumkan nomor persetujuan tertulis dua pejabat (mis. CISO dan Head of Operations).
 - Memancarkan `BreakGlassBootstrapExecuted` dan alert ke tim keamanan.
+- Kedua identitas belum memiliki peran. Bootstrap dilanjutkan di Authority dengan perintah `bootstrap-bank-roles`, yang memberi satu orang peran maker dan satu orang lainnya peran signer (PRD Authority).
 - Prosedur lengkap (dual custody, penyimpanan persetujuan) ditulis di runbook operasional.
 
 ## 8.7 Dormansi dan Retensi
@@ -740,13 +755,13 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 
 | ID | Aturan |
 |---|---|
-| BR-IDN-001 | Tidak ada perubahan identitas oleh manusia tanpa maker-signer; satu-satunya pengecualian adalah suspensi oleh Fraud Context |
+| BR-IDN-001 | Tidak ada perubahan identitas oleh manusia tanpa maker-signer. Pengecualian: suspensi oleh Fraud Context, dan pembuatan admin korporasi awal yang maker-signernya sudah dilakukan di Corporate (FR-BANK-001) |
 | BR-IDN-002 | Maker tidak dapat menandatangani permintaannya sendiri; signer tidak boleh menjadi subjek permintaan |
 | BR-IDN-003 | Satu target hanya boleh memiliki satu permintaan `PENDING` |
-| BR-IDN-004 | Penandatanganan mensyaratkan AAL2 dan pemeriksaan izin langsung ke Authorization tanpa cache |
+| BR-IDN-004 | Penandatanganan mensyaratkan AAL2 dan pemeriksaan izin langsung ke Authority tanpa cache |
 | BR-IDN-005 | Tipe principal, realm, korporasi, dan username tidak dapat diubah; username tidak pernah dipakai ulang di realm yang sama |
 | BR-IDN-006 | CORPORATE_ADMIN tidak boleh menjalankan transaksi cash management |
-| BR-IDN-007 | Setiap realm memiliki paling sedikit dua admin ACTIVE, kecuali akibat bank-assisted, Fraud, dormansi, atau penutupan korporasi |
+| BR-IDN-007 | Setiap realm memiliki paling sedikit dua admin ACTIVE, termasuk sedikitnya satu maker dan satu signer (FR-LIFE-005), kecuali akibat bank-assisted, Fraud, dormansi, atau penutupan korporasi |
 | BR-IDN-008 | Reaktivasi dari suspensi `FRAUD` hanya oleh Bank Administrator |
 | BR-IDN-009 | Email dan ponsel unik secara global di antara identitas ACTIVE/SUSPENDED, tanpa pengecualian untuk orang yang sama; email bersama tidak diperbolehkan; kontak dilepas saat identitas dinonaktifkan |
 | BR-IDN-010 | Hanya kontak `VERIFIED` yang dipakai untuk OTP; kontak baru diverifikasi oleh pemiliknya dalam sesi terautentikasi |
@@ -776,7 +791,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 - Menandatangani permintaan sendiri ditolak (`ERR-CR-002`)
 - Menandatangani permintaan yang subjeknya diri sendiri ditolak (`ERR-CR-003`)
 - Token tanpa MFA (AAL1) diminta step-up (`ERR-CR-009`)
-- Hak signer yang baru dicabut di Authorization langsung membuat penandatanganan ditolak
+- Hak signer yang baru dicabut di Authority langsung membuat penandatanganan ditolak
 - Setelah ditandatangani, pengguna baru menerima kata sandi awal di email
 
 ## US-003: Menolak atau Membatalkan Permintaan
@@ -796,6 +811,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 - Username tidak dapat dipakai lagi di korporasi yang sama
 - Email dan ponselnya dapat dipakai untuk identitas lain
 - Menonaktifkan admin yang menyisakan kurang dari dua admin aktif ditolak (`ERR-IDN-006`)
+- Menonaktifkan satu-satunya maker atau signer aktif juga ditolak (`ERR-IDN-006`)
 
 ## US-005: Mengganti Nomor Ponsel
 **Sebagai** pengguna korporasi, **saya ingin** nomor ponsel baru saya dipakai untuk OTP, **agar** saya tetap dapat login setelah ganti nomor.
@@ -821,7 +837,6 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 **Sebagai** admin korporasi, **saya ingin** mendaftarkan sistem ERP kami sebagai API client, **agar** ERP dapat memanggil Public API.
 
 **Kriteria Penerimaan:**
-- Korporasi tanpa lisensi produk API ditolak (`ERR-CR-011`)
 - Penanggung jawab teknis harus pengguna aktif di korporasi yang sama
 - Setelah ditandatangani, `client_id` diterbitkan dan terlihat di daftar API client
 - Daftar CIDR yang diubah berlaku pada penerbitan token berikutnya
@@ -830,11 +845,13 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 **Sebagai** Bank Administrator, **saya ingin** mendaftarkan admin awal korporasi baru, **agar** korporasi dapat mengelola penggunanya sendiri.
 
 **Kriteria Penerimaan:**
-- Onboarding dengan kurang dari dua admin ditolak
-- Korporasi yang belum terdaftar di Corporate Context ditolak
+- Onboarding diajukan dan ditandatangani di Corporate; Identity menerima `CreateInitialAdmins`
+- Permintaan dengan kurang dari dua admin ditolak
+- Korporasi yang belum diproyeksikan menghasilkan `CORPORATE_NOT_PROJECTED` dan dapat dicoba ulang
 - Seluruh admin dibuat bersamaan atau tidak sama sekali
 - Setiap admin menerima kata sandi awalnya sendiri
 - Onboarding kedua untuk korporasi yang sama ditolak
+- Panggilan ulang dengan `onboarding_id` yang sama tidak membuat admin kedua kalinya
 
 ## US-009: Bantuan Bank
 **Sebagai** Bank Administrator, **saya ingin** mereset admin korporasi atas surat resmi, **agar** korporasi yang kehilangan admin dapat beroperasi kembali.
@@ -895,8 +912,7 @@ Mengikuti §2 Konvensi Platform: Hexagonal Architecture (Ports and Adapters) + C
 │  ┌──────────────┐                     │                            │
 │  │  Repository  │◀───────────────────┘                            │
 │  │  (Outbound)  │                                                  │
-│  │ - PostgreSQL │  - Authorization client (gRPC)                   │
-│  │ - Redis      │  - Product Licensing client (gRPC)               │
+│  │ - PostgreSQL │  - Authority client (gRPC)                       │
 │  │ - Kafka      │  - Notification client (gRPC)                    │
 │  │ - Vault      │                                                  │
 │  └──────────────┘                                                  │
@@ -935,9 +951,11 @@ Aturan transport, kontrak, dan port mengikuti §4 Konvensi Platform:
 | `ResolveIdentity`, `ResolveClient` | gRPC `InternalIdentityService` | Authentication |
 | `GetContactPoints` | gRPC `InternalIdentityService` | Notification, Authentication |
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
-| `CheckPermission`, `HasProduct`, `SendSecureMessage` | gRPC keluar | Identity sebagai klien |
+| `ValidateInitialAdmins`, `CreateInitialAdmins` | gRPC `InternalIdentityService` | Corporate |
+| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow |
+| `CheckPermission`, `CheckAdminRemoval`, `ListCorporates`, `SendSecureMessage` | gRPC keluar | Identity sebagai klien |
 
-- Port REST hanya untuk Kong; port gRPC hanya untuk Authentication, Notification, dan Fraud/Risk. Pemanggil per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `GetContactPoints` hanya Notification dan Authentication; `SuspendIdentity` hanya Fraud/Risk. Ini aturan desain (§5.2 Konvensi Platform); di Docker Compose tidak ada penegakan di jaringan, sehingga container mana pun di network internal secara teknis dapat memanggil RPC mana pun.
+- Port REST hanya untuk Kong; port gRPC hanya untuk Authentication, Notification, Corporate, Workflow, dan Fraud/Risk. Pemanggil per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `GetContactPoints` hanya Notification dan Authentication; `SuspendIdentity` hanya Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya Corporate; `ValidateIdentities` hanya Workflow. Ini aturan desain (§5.2 Konvensi Platform); di Docker Compose tidak ada penegakan di jaringan, sehingga container mana pun di network internal secara teknis dapat memanggil RPC mana pun.
 - Identitas pemanggil REST berasal dari header `X-Authenticated-User` yang diteruskan API Gateway (§6 Konvensi Platform); Identity menolak request tanpa header yang sah.
 - Penanganan galat, paritas kode, dan observabilitas mengikuti §8 Konvensi Platform.
 
@@ -956,7 +974,7 @@ Kontrak respons mengikuti §7 Konvensi Platform, dengan prefiks `/api/v1/identit
 | `ERR-IDN-003` | Email sudah dipakai identitas aktif lain |
 | `ERR-IDN-004` | Nomor ponsel sudah dipakai identitas aktif lain |
 | `ERR-IDN-005` | Transisi status tidak valid |
-| `ERR-IDN-006` | Melanggar Minimum Admin Rule |
+| `ERR-IDN-006` | Melanggar Minimum Admin Rule, atau target adalah maker/signer aktif terakhir |
 | `ERR-IDN-007` | Korporasi tidak aktif atau belum terdaftar |
 | `ERR-IDN-008` | Korporasi sudah pernah di-onboard |
 | `ERR-CR-001` | Permintaan tidak ditemukan |
@@ -969,7 +987,6 @@ Kontrak respons mengikuti §7 Konvensi Platform, dengan prefiks `/api/v1/identit
 | `ERR-CR-008` | Pemeriksaan izin tidak tersedia; coba lagi |
 | `ERR-CR-009` | Diperlukan MFA (AAL2) untuk aksi ini |
 | `ERR-CR-010` | Bank-assisted mensyaratkan nomor surat permintaan |
-| `ERR-CR-011` | Korporasi tidak memiliki lisensi produk API |
 | `ERR-CR-012` | Target masih memiliki permintaan yang menunggu tanda tangan |
 | `ERR-CONTACT-001` | Kode verifikasi salah |
 | `ERR-CONTACT-002` | Kode verifikasi kedaluwarsa atau dibatalkan |
@@ -1024,7 +1041,7 @@ Detail permintaan beserta `payload_before`, `payload_after`, `payload_digest`, m
 ### POST /api/v1/identity/change-requests/{request_id}/sign
 **Request:** `{ "payload_digest": "sha256:9f2c…" }` — digest dari detail permintaan yang ditampilkan kepada signer (§16.6); tidak cocok → `ERR-CR-005`.
 **Response 200:** `data` berisi `request_id`, `status` (`SIGNED`), dan `identity_id` (untuk pembuatan identitas atau API client), serta `client_id` untuk API client.
-**Response 200 (galat):** `ERR-CR-002..009`, `ERR-CR-011`, `ERR-IDN-002..007`.
+**Response 200 (galat):** `ERR-CR-002..009`, `ERR-IDN-002..007`.
 
 ### POST /api/v1/identity/change-requests/{request_id}/reject
 **Request:** `{ "reason": "Data jabatan salah" }`
@@ -1063,8 +1080,7 @@ Daftar BANK_ADMINISTRATOR.
 ### POST /api/v1/identity/admin/change-requests
 Sama seperti §11.2, ditambah:
 - `corporate_id` wajib untuk target korporasi;
-- `bank_assisted` (`"true"`) dan `request_letter_ref` wajib untuk perubahan atas identitas korporasi;
-- `request_type` `ONBOARD_CORPORATE` dengan `payload.admins` (minimal dua) dan `payload.onboarding_document_ref`.
+- `bank_assisted` (`"true"`) dan `request_letter_ref` wajib untuk perubahan atas identitas korporasi.
 
 ### POST /api/v1/identity/admin/change-requests/{request_id}/sign | /reject | /cancel
 Sama seperti §11.2.
@@ -1077,6 +1093,9 @@ Sama seperti §11.2.
 | `ResolveClient` | Authentication | `client_id` | `identity_id`, `corporate_id`, `effective_status`, `ip_allowlist`; atau `NOT_FOUND` |
 | `GetContactPoints` | Notification, Authentication | `identity_id`, `purpose` | daftar `contact_type`, `value`, `status` |
 | `SuspendIdentity` | Fraud/Risk | `identity_id`, `case_ref`, `note` | `identity_id`, `status`, `status_reason` |
+| `ValidateInitialAdmins` | Corporate | `company_code`, `admins[]` (`ref`, username, profil, email, ponsel) | `violations[]` (`ref`, `field`, `reason`) |
+| `CreateInitialAdmins` | Corporate | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; atau `violations[]`, `CORPORATE_NOT_PROJECTED` (dapat dicoba ulang), `ERR-IDN-007`, `ERR-IDN-008` |
+| `ValidateIdentities` | Workflow | `identity_ids[]` | per identitas: `principal_type`, `corporate_id`, `effective_status`; atau `NOT_FOUND` |
 
 ---
 
@@ -1100,7 +1119,7 @@ CREATE TABLE corporate_projection (
     status              VARCHAR(16) NOT NULL,          -- ACTIVE / SUSPENDED / CLOSED
     required_signers    INT NOT NULL DEFAULT 1,        -- Fase 1 selalu 1 (FR-CR-007)
     dormancy_days       INT NOT NULL DEFAULT 90,
-    onboarded_at        TIMESTAMPTZ,                   -- diisi saat ONBOARD_CORPORATE ditandatangani
+    onboarded_at        TIMESTAMPTZ,                   -- diisi saat CreateInitialAdmins berhasil
     source_version      BIGINT NOT NULL,               -- versi event Corporate terakhir yang diterapkan
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -1120,7 +1139,7 @@ CREATE TABLE identities (
     status_changed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version             BIGINT NOT NULL DEFAULT 1,
     last_login_at       TIMESTAMPTZ,
-    created_by_request  UUID,                          -- NULL untuk break-glass
+    created_by_request  UUID,                          -- NULL untuk break-glass dan admin korporasi awal
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deactivated_at      TIMESTAMPTZ,
     anonymized_at       TIMESTAMPTZ,
@@ -1143,8 +1162,8 @@ CREATE TABLE identity_status_history (
     from_status     VARCHAR(16),
     to_status       VARCHAR(16) NOT NULL,
     reason          VARCHAR(16),
-    source          VARCHAR(32) NOT NULL,              -- CHANGE_REQUEST / FRAUD / DORMANCY / CORPORATE_EVENT / BREAK_GLASS
-    source_ref      VARCHAR(128),                      -- request_id, case_ref, atau event_id
+    source          VARCHAR(32) NOT NULL,              -- CHANGE_REQUEST / FRAUD / DORMANCY / CORPORATE_EVENT / BREAK_GLASS / ONBOARDING
+    source_ref      VARCHAR(128),                      -- request_id, case_ref, onboarding_id, atau event_id
     changed_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_status_history_identity ON identity_status_history(identity_id, changed_at DESC);
@@ -1227,7 +1246,7 @@ CREATE TABLE change_requests (
     realm               VARCHAR(16) NOT NULL,
     corporate_id        UUID REFERENCES corporate_projection(corporate_id),
     target_identity_id  UUID REFERENCES identities(id),   -- NULL untuk pembuatan
-    lock_key            VARCHAR(160) NOT NULL,             -- identity_id, realm+username yang diusulkan, atau corporate_id (onboarding)
+    lock_key            VARCHAR(160) NOT NULL,             -- identity_id atau realm+username yang diusulkan
     target_version      BIGINT,
     payload_before_enc  BYTEA,
     payload_after_enc   BYTEA NOT NULL,
@@ -1251,6 +1270,23 @@ CREATE UNIQUE INDEX uq_change_requests_pending_lock ON change_requests(lock_key)
 CREATE INDEX idx_change_requests_corp_status ON change_requests(corporate_id, status, submitted_at DESC);
 CREATE INDEX idx_change_requests_expiry ON change_requests(expires_at) WHERE status = 'PENDING';
 ```
+
+### corporate_onboardings
+
+```sql
+CREATE TABLE corporate_onboardings (
+    onboarding_id       UUID PRIMARY KEY,                  -- kunci idempotensi dari Corporate
+    corporate_id        UUID NOT NULL UNIQUE REFERENCES corporate_projection(corporate_id),
+    result              JSONB NOT NULL,                    -- ref → identity_id
+    reference_document  VARCHAR(128) NOT NULL,
+    maker_identity_id   UUID NOT NULL REFERENCES identities(id),
+    signer_identity_id  UUID NOT NULL REFERENCES identities(id),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (maker_identity_id <> signer_identity_id)
+);
+```
+
+Baris hanya ditulis bila seluruh admin berhasil dibuat, dalam transaksi yang sama.
 
 ### username_tombstones
 
@@ -1295,7 +1331,7 @@ Envelope mengikuti §9.5 Konvensi Platform, dengan `event_type` berprefiks `iden
   "request_id": "cr_01JF…",
   "request_type": "CREATE_IDENTITY",
   "realm": "CORPORATE",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "target_identity_id": null,
   "maker_identity_id": "identity_01H9…",
   "bank_assisted": false,
@@ -1314,7 +1350,7 @@ Envelope mengikuti §9.5 Konvensi Platform, dengan `event_type` berprefiks `iden
 {
   "request_id": "cr_01JF…",
   "request_type": "DEACTIVATE_IDENTITY",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "target_identity_id": "identity_01H9…",
   "maker_identity_id": "identity_01H7…",
   "signer_identity_id": "identity_01H8…",
@@ -1328,14 +1364,14 @@ Envelope mengikuti §9.5 Konvensi Platform, dengan `event_type` berprefiks `iden
 ## 13.3 IdentityCreated
 **Makna Bisnis:** Principal baru ada di platform.
 **Produsen:** Identity
-**Konsumen:** Authentication (pembangkitan kata sandi awal atau `client_secret`), Authorization (penugasan peran), Audit
+**Konsumen:** Authentication (pembangkitan kata sandi awal atau `client_secret`), Authority (penugasan peran), Audit
 
 ```json
 {
   "identity_id": "identity_01H9…",
   "principal_type": "CORPORATE_USER",
   "realm": "CORPORATE",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "username": "budi.santoso",
   "client_id": null,
   "request_id": "cr_01JF…",
@@ -1370,13 +1406,13 @@ Payload: `identity_id`, `changed_fields`, `request_id`, maker, signer.
 ## 13.6 IdentitySuspended
 **Makna Bisnis:** Identitas sementara tidak boleh diautentikasi.
 **Produsen:** Identity
-**Konsumen:** Authentication (force logout, pencabutan refresh token, invalidasi cache), Authorization, Notification, Audit
+**Konsumen:** Authentication (force logout, pencabutan refresh token, invalidasi cache), Authority, Notification, Audit
 
 ```json
 {
   "identity_id": "identity_01H9…",
   "principal_type": "CORPORATE_USER",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "reason": "FRAUD",
   "source": "FRAUD",
   "source_ref": "case_7781",
@@ -1393,13 +1429,13 @@ Payload: `identity_id`, `previous_reason`, `request_id`, maker, signer, `bank_as
 ## 13.8 IdentityDeactivated
 **Makna Bisnis:** Identitas berakhir secara permanen.
 **Produsen:** Identity
-**Konsumen:** Authentication (pencabutan sesi, token, kredensial, faktor MFA), Authorization (pembersihan peran), Audit
+**Konsumen:** Authentication (pencabutan sesi, token, kredensial, faktor MFA), Authority (pembersihan peran), Audit
 Payload: `identity_id`, `principal_type`, `corporate_id`, `source` (`CHANGE_REQUEST`/`CORPORATE_EVENT`), `source_ref`.
 
 ## 13.9 IdentityAnonymized
 **Makna Bisnis:** Data pribadi identitas telah dihapus setelah masa retensi.
 **Produsen:** Identity
-**Konsumen:** Authorization, Audit, konteks lain yang menyimpan salinan tampilan nama
+**Konsumen:** Authority, Audit, konteks lain yang menyimpan salinan tampilan nama
 Payload: `identity_id`, `occurred_at`.
 
 ## 13.10 CorporateIdentitiesSuspended / CorporateIdentitiesReactivated
@@ -1455,7 +1491,7 @@ Payload: `created_identity_ids`, `approval_refs`, `operator`, `host`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Active : CREATE_IDENTITY / CREATE_API_CLIENT / ONBOARD_CORPORATE ditandatangani; atau break-glass
+    [*] --> Active : CREATE_IDENTITY / CREATE_API_CLIENT ditandatangani, CreateInitialAdmins, atau break-glass
 
     Active --> Suspended : SUSPEND_IDENTITY ditandatangani (ADMIN)
     Active --> Suspended : Perintah Fraud (FRAUD)
@@ -1527,40 +1563,36 @@ stateDiagram-v2
 
 # 15. Sequence Diagram
 
-## 15.1 Onboarding Korporasi oleh Bank
+## 15.1 Pembuatan Admin Korporasi Awal
 
 ```mermaid
 sequenceDiagram
-    participant BM as Bank Maker
-    participant BS as Bank Signer
-    participant GW as API Gateway Internal
+    participant CO as Corporate (worker onboarding)
     participant ID as Identity Service
-    participant AZ as Authorization
     participant KB as Kafka
     participant AS as Auth Service
     participant NF as Notification
 
-    BM->>GW: POST /identity/admin/change-requests (ONBOARD_CORPORATE, admins[2+])
-    GW->>ID: Teruskan (klaim terverifikasi)
-    ID->>AZ: CheckPermission(maker, identity.request.submit)
-    AZ-->>ID: ALLOW
-    ID->>ID: Validasi korporasi ACTIVE & belum onboard, keunikan username/email/ponsel
-    ID->>KB: ChangeRequestSubmitted (outbox)
-    ID-->>BM: 200 (request_id, PENDING)
-
-    BS->>GW: POST /identity/admin/change-requests/{id}/sign [AAL2]
-    GW->>ID: Teruskan
-    ID->>AZ: CheckPermission(signer, identity.request.sign)
-    AZ-->>ID: ALLOW
-    ID->>ID: Kebijakan maker-signer; lock proyeksi korporasi; cek ulang invarian
-    ID->>ID: Buat seluruh CORPORATE_ADMIN (satu transaksi); set onboarded_at
-    ID->>KB: ChangeRequestSigned + IdentityCreated × N (outbox)
-    ID-->>BS: 200 (SIGNED)
-    KB->>AS: IdentityCreated
-    AS->>AS: Bangkitkan kata sandi awal
-    AS->>NF: SendSecureMessage (gRPC, kata sandi awal ke email)
-    NF->>NF: Kirim email ke tiap admin
+    Note over CO: Onboarding sudah ditandatangani di Corporate
+    CO->>ID: CreateInitialAdmins(onboarding_id, corporate_id, admins[2+]) [gRPC]
+    alt onboarding_id sudah pernah berhasil
+        ID-->>CO: ref → identity_id yang tersimpan
+    else Korporasi belum diproyeksikan
+        ID-->>CO: CORPORATE_NOT_PROJECTED (coba lagi)
+    else Ada pelanggaran
+        ID-->>CO: violations[], tidak ada admin dibuat
+    else Valid
+        ID->>ID: Lock proyeksi korporasi, buat seluruh CORPORATE_ADMIN (satu transaksi), set onboarded_at
+        ID->>KB: IdentityCreated × N (outbox)
+        ID-->>CO: ref → identity_id
+        KB->>AS: IdentityCreated
+        AS->>AS: Bangkitkan kata sandi awal
+        AS->>NF: SendSecureMessage (gRPC, kata sandi awal ke email)
+        NF->>NF: Kirim email ke tiap admin
+    end
 ```
+
+Setelah itu Corporate memberi peran awal lewat Authority (PRD Corporate §15.3).
 
 ## 15.2 Menambah Pengguna Korporasi (Maker-Signer)
 
@@ -1569,7 +1601,7 @@ sequenceDiagram
     participant MK as Admin Maker
     participant SG as Admin Signer
     participant ID as Identity Service
-    participant AZ as Authorization
+    participant AZ as Authority
     participant KB as Kafka
     participant AS as Auth Service
     participant NF as Notification
@@ -1577,7 +1609,7 @@ sequenceDiagram
     MK->>ID: POST /identity/change-requests (CREATE_IDENTITY)
     ID->>AZ: CheckPermission(maker, submit)
     AZ-->>ID: ALLOW
-    ID->>ID: Validasi; cek kunci permintaan tertunda (realm+username)
+    ID->>ID: Validasi, cek kunci permintaan tertunda (realm+username)
     ID->>KB: ChangeRequestSubmitted
     ID-->>MK: 200 (PENDING)
     KB->>NF: Beri tahu calon signer
@@ -1638,7 +1670,7 @@ sequenceDiagram
 
     MK->>ID: CHANGE_CONTACT (ponsel baru)
     SG->>ID: sign [AAL2]
-    ID->>ID: Kontak baru UNVERIFIED; kontak lama tetap VERIFIED
+    ID->>ID: Kontak baru UNVERIFIED, kontak lama tetap VERIFIED
     ID->>NF: SendSecureMessage (kode 6 digit ke ponsel baru)
     ID->>KB: ContactChangeRequested
     KB->>NF: Pemberitahuan ke ponsel lama
@@ -1647,12 +1679,12 @@ sequenceDiagram
     AS-->>U: Token AAL2
     U->>ID: POST /identity/me/contacts/verify (kode)
     alt kode benar & belum kedaluwarsa
-        ID->>ID: Baru VERIFIED; lama SUPERSEDED
+        ID->>ID: Baru VERIFIED, lama SUPERSEDED
         ID->>KB: ContactVerified
         KB->>AS: Invalidasi cache kontak
         ID-->>U: 200 (VERIFIED)
     else salah
-        ID-->>U: 200 (ERR-CONTACT-001); percobaan +1
+        ID-->>U: 200 (ERR-CONTACT-001), percobaan +1
     end
 ```
 
@@ -1671,7 +1703,7 @@ sequenceDiagram
     ID-->>AS: ACTIVE
     AS-->>U: Wajib ganti kata sandi
     AS->>KB: LoginSucceeded
-    KB->>ID: Login pertama → email VERIFIED; last_login_at diisi
+    KB->>ID: Login pertama → email VERIFIED, last_login_at diisi
     U->>AS: Ganti kata sandi
     U->>ID: Minta verifikasi ponsel (contacts/resend)
     ID->>NF: SendSecureMessage (kode ke ponsel)
@@ -1688,15 +1720,17 @@ sequenceDiagram
     participant ID as Identity Service
     participant KB as Kafka
     participant AS as Auth Service
-    participant AZ as Authorization
+    participant AZ as Authority
 
     SG->>ID: sign DEACTIVATE_IDENTITY [AAL2]
     ID->>ID: Cek Minimum Admin Rule (bila target admin)
-    ID->>ID: Status DEACTIVATED; kontak RELEASED; permintaan PENDING lain → STALE
+    ID->>AZ: CheckAdminRemoval(target) (bila target admin)
+    AZ-->>ID: Boleh, atau LAST_MAKER / LAST_SIGNER
+    ID->>ID: Status DEACTIVATED, kontak RELEASED, permintaan PENDING lain → STALE
     ID->>KB: ChangeRequestSigned + IdentityDeactivated
     ID-->>SG: 200 (SIGNED)
     KB->>AS: IdentityDeactivated
-    AS->>AS: Cabut sesi, refresh token, kredensial, faktor MFA; invalidasi cache
+    AS->>AS: Cabut sesi, refresh token, kredensial, faktor MFA, invalidasi cache
     KB->>AZ: IdentityDeactivated → bersihkan peran
 ```
 
@@ -1710,7 +1744,7 @@ sequenceDiagram
     participant AS as Auth Service
 
     FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC]
-    ID->>ID: Status SUSPENDED (FRAUD); version +1
+    ID->>ID: Status SUSPENDED (FRAUD), version +1
     ID->>KB: IdentitySuspended
     ID-->>FR: SUSPENDED
     KB->>AS: Force logout + invalidasi cache
@@ -1746,11 +1780,11 @@ sequenceDiagram
     KB->>ID: Konsumsi (idempoten, cek source_version)
     ID->>ID: Proyeksi korporasi → SUSPENDED
     ID->>KB: CorporateIdentitiesSuspended (key corporate_id)
-    KB->>AS: Force logout seluruh identitas korporasi; invalidasi cache
+    KB->>AS: Force logout seluruh identitas korporasi, invalidasi cache
 
     CO->>KB: CorporateClosed
     KB->>ID: Konsumsi
-    ID->>ID: Proyeksi → CLOSED; nonaktifkan seluruh identitas (per batch)
+    ID->>ID: Proyeksi → CLOSED, nonaktifkan seluruh identitas (per batch)
     ID->>KB: IdentityDeactivated × N
 ```
 
@@ -1796,13 +1830,13 @@ sequenceDiagram
 - Setiap perubahan identitas oleh manusia memerlukan dua orang berbeda (BR-IDN-001, BR-IDN-002); tidak ada peran "super admin" korporasi yang dapat melewatinya.
 - Signer tidak boleh menjadi subjek permintaan, sehingga admin tidak dapat menyetujui perubahan atas dirinya sendiri.
 - CORPORATE_ADMIN tidak dapat bertransaksi (BR-IDN-006) dan kontaknya tidak dapat dipakai untuk identitas CORPORATE_USER (BR-IDN-009), sehingga pengelola pengguna dan pelaku transaksi selalu dapat dibedakan.
-- Satu-satunya jalur tanpa maker-signer adalah suspensi Fraud (hanya mempersempit akses) dan break-glass (hanya bila realm bank tidak dapat berfungsi).
+- Jalur tanpa maker-signer di Identity hanya tiga: suspensi Fraud (hanya mempersempit akses), break-glass (hanya bila realm bank tidak dapat berfungsi), dan admin korporasi awal (maker-signernya sudah dilakukan di Corporate).
 
 ## 16.3 Autentikasi Pemanggil dan Otorisasi
 
 - **REST:** hanya dari API Gateway publik/internal (§5 Konvensi Platform). Identitas pemanggil dari header `X-Authenticated-User` (§6 Konvensi Platform): `identity_id`, `corporate_id`, `aud`, `aal`. Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
-- **gRPC:** pemanggil per RPC (§10.5), sebagai aturan desain tanpa penegakan di jaringan. `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication.
-- **Otorisasi aksi:** `CheckPermission` ke Authorization untuk ajukan, tanda tangan, tolak, dan tampilkan nomor identitas. Fail secure bila Authorization tidak tersedia.
+- **gRPC:** pemanggil per RPC (§10.5), sebagai aturan desain tanpa penegakan di jaringan. `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya dari Corporate; `ValidateIdentities` hanya dari Workflow.
+- **Otorisasi aksi:** `CheckPermission` ke Authority untuk ajukan, tanda tangan, tolak, dan tampilkan nomor identitas. Fail secure bila Authority tidak tersedia.
 - **Status pemanggil:** pemanggil yang identitasnya tidak lagi ACTIVE ditolak walau tokennya masih berlaku, karena Identity memeriksa status pemanggil di basis datanya sendiri pada setiap aksi tulis.
 
 ## 16.4 Pelindungan Data Pribadi
@@ -1862,7 +1896,7 @@ Penghitung disimpan di Redis; bila Redis tidak tersedia, operasi verifikasi kont
 | Keputusan | Pilihan | Alasan | Trade-off |
 |---|---|---|---|
 | Dual control | Maker-signer di Identity untuk semua perubahan | Tidak ada perubahan identitas oleh satu orang | Perubahan butuh dua admin; korporasi kecil bergantung pada bantuan bank |
-| Otorisasi signer | `CheckPermission` sinkron tanpa cache | Pencabutan hak berlaku seketika | Ketergantungan pada Authorization untuk aksi maker-signer |
+| Otorisasi signer | `CheckPermission` sinkron tanpa cache | Pencabutan hak berlaku seketika | Ketergantungan pada Authority untuk aksi maker-signer |
 | Tingkat jaminan tanda tangan | AAL2 wajib | Kata sandi admin yang bocor tidak cukup untuk menandatangani | Step-up MFA menambah langkah |
 | Perubahan kontak | Verifikasi oleh pemilik dalam sesi terautentikasi | Menutup skenario kolusi maker-signer | Pengguna yang kehilangan ponsel lama butuh bantuan bank |
 | Data pribadi | Enkripsi kolom + blind index HMAC | Dump basis data tidak membuka data pribadi | Kompleksitas rotasi kunci HMAC |
@@ -1901,11 +1935,11 @@ Penghitung disimpan di Redis; bila Redis tidak tersedia, operasi verifikasi kont
 
 | Dependensi tidak tersedia | Dampak |
 |---|---|
-| Authorization | Pengajuan/tanda tangan/tolak ditolak dengan `ERR-CR-008`; resolusi dan kueri tetap berjalan |
+| Authority | Pengajuan/tanda tangan/tolak ditolak dengan `ERR-CR-008`; resolusi dan kueri tetap berjalan |
+| Corporate | Rekonsiliasi harian tertunda; proyeksi lokal tetap dipakai |
 | Vault | Resolusi tetap berjalan; tampilan profil dan perubahan yang menyentuh data terenkripsi gagal |
 | Notification | Perubahan tetap diterapkan; kode verifikasi dapat dikirim ulang setelah pulih |
 | Kafka | Event tertahan di outbox; force logout tertunda, dibatasi TTL cache Authentication (5 menit) |
-| Product Licensing | Pendaftaran API client ditolak; aksi lain tidak terpengaruh |
 | Redis | Verifikasi kontak dan `reveal` ditolak; aksi lain tidak terpengaruh |
 
 ## 17.4 NFR Keamanan
@@ -1928,7 +1962,7 @@ Mengikuti §17.4 PRD Autentikasi (TLS 1.3, cert-manager, pemindaian kerentanan m
 | PCI-DSS v4.0 Req 8.2.1 | ID unik per pengguna | `identity_id`, username tidak dipakai ulang |
 | PCI-DSS v4.0 Req 8.2.4 | Penambahan/perubahan/penghapusan ID diotorisasi | Maker-signer dengan jejak lengkap |
 | PCI-DSS v4.0 Req 8.2.6 | Akun tidak aktif dinonaktifkan dalam 90 hari | Dormansi default 90 hari (FR-DORM-001) |
-| ISO/IEC 27001:2022 A.5.16, A.5.18 | Manajemen identitas dan hak akses | Siklus hidup identitas, Authorization terpisah |
+| ISO/IEC 27001:2022 A.5.16, A.5.18 | Manajemen identitas dan hak akses | Siklus hidup identitas, Authority terpisah |
 
 ## 17.6 Observabilitas
 
@@ -1966,7 +2000,7 @@ Mengikuti §17.7 dan §17.8 PRD Autentikasi. Cadangan PostgreSQL Identity terenk
 
 **Risiko:** Dua admin korporasi bersekongkol membuat pengguna fiktif atau mengubah data pengguna.
 **Kemungkinan:** Rendah | **Dampak:** Tinggi
-**Mitigasi:** Perubahan kontak tetap butuh pemiliknya (BR-IDN-010); pemberitahuan ke kontak lama; event ke Fraud/Risk; pengguna baru tetap butuh peran dari Authorization yang memiliki kontrolnya sendiri; tinjauan akses berkala (F-004).
+**Mitigasi:** Perubahan kontak tetap butuh pemiliknya (BR-IDN-010); pemberitahuan ke kontak lama; event ke Fraud/Risk; pengguna baru tetap butuh peran dari Authority yang memiliki kontrolnya sendiri; tinjauan akses berkala (F-004).
 
 ## R-002: Pengambilalihan Akun Admin Korporasi
 
@@ -1984,13 +2018,13 @@ Mengikuti §17.7 dan §17.8 PRD Autentikasi. Cadangan PostgreSQL Identity terenk
 
 **Risiko:** Gangguan Identity membuat Authentication tidak dapat me-resolve identitas.
 **Kemungkinan:** Rendah | **Dampak:** Tinggi
-**Mitigasi:** Cache 5 menit di Authentication (R-003 PRD Autentikasi); jalur resolusi tanpa dependensi ke Vault, Authorization, maupun konteks lain; SLA 99,99%.
+**Mitigasi:** Cache 5 menit di Authentication (R-003 PRD Autentikasi); jalur resolusi tanpa dependensi ke Vault, Authority, maupun konteks lain; SLA 99,99%.
 
-## R-005: Ketidaktersediaan Authorization Menghentikan Maker-Signer
+## R-005: Ketidaktersediaan Authority Menghentikan Maker-Signer
 
-**Risiko:** Admin tidak dapat mengajukan atau menandatangani saat Authorization terganggu, termasuk menonaktifkan pengguna yang keluar.
+**Risiko:** Admin tidak dapat mengajukan atau menandatangani saat Authority terganggu, termasuk menonaktifkan pengguna yang keluar.
 **Kemungkinan:** Rendah | **Dampak:** Sedang
-**Mitigasi:** Galat dapat dicoba ulang; alert; untuk kebutuhan mendesak, Fraud/Risk dapat menyuspensi identitas tanpa melewati Authorization.
+**Mitigasi:** Galat dapat dicoba ulang; alert; untuk kebutuhan mendesak, Fraud/Risk dapat menyuspensi identitas tanpa melewati Authority.
 
 ## R-006: Kebocoran Basis Data
 
@@ -2059,6 +2093,7 @@ Dukungan resolusi berbasis email untuk F-006 PRD Autentikasi; keunikan email glo
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 0.1.0 | 2026-12-21 | Platform Architecture Team | Draf awal |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Admin awal dibuat lewat `CreateInitialAdmins` dari Corporate, menggantikan `ONBOARD_CORPORATE`; lisensi API client dihapus; maker/signer terakhir dilindungi lewat `CheckAdminRemoval`; menambah `ValidateIdentities`; nama Authorization menjadi Authority |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Compliance (Pelindungan Data Pribadi), Corporate Banking Operations, QA Lead
 

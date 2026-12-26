@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Product License — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.3.0
+**Versi Dokumen:** 0.4.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -1935,12 +1935,14 @@ Seluruhnya berada di bounded context Product License.
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
-| PRD | Bagian | Penyesuaian |
-|---|---|---|
-| Authentication | §6.2, FR-MFA-005 | Sebutkan bahwa faktor premium adalah FIDO2, diperiksa lewat `CheckEntitlement` saat pendaftaran, dan tidak berlaku bagi Bank Administrator |
-| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Hapus pemeriksaan `HasProduct`, `ProductLicensingPort`, dan `ERR-CR-011`; pendaftaran API client tidak lagi memerlukan lisensi (D-04) |
-| Corporate | D-10 | Sudah ditutup di v0.3.0: produk awal bukan bagian onboarding |
-| Authority | §11.1 | Izin `license.*` ditambahkan ke katalog peran (v0.3.0) |
+Seluruh perubahan berikut sudah diterapkan pada 2026-12-26.
+
+| PRD | Bagian | Penyesuaian | Diterapkan di |
+|---|---|---|---|
+| Authentication | §6.2, FR-MFA-005 | Sebutkan bahwa faktor premium adalah FIDO2, diperiksa lewat `CheckEntitlement` saat pendaftaran, dan tidak berlaku bagi Bank Administrator | v1.1.0 |
+| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Hapus pemeriksaan `HasProduct`, `ProductLicensingPort`, dan `ERR-CR-011`; pendaftaran API client tidak lagi memerlukan lisensi (D-04) | v0.2.0 |
+| Corporate | D-10 | Sudah ditutup di v0.3.0: produk awal bukan bagian onboarding | v0.3.0 |
+| Authority | §11.1 | Izin `license.*` ditambahkan ke katalog peran (v0.3.0) | v0.3.0 |
 
 ---
 
@@ -1951,6 +1953,7 @@ Seluruhnya berada di bounded context Product License.
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan tiga produk MVP; menghapus produk API dan MFA premium beserta `HasProduct`; menetapkan tanpa masa tenggang dan tanpa produk awal di onboarding |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Mengembalikan MFA Premium (security key/FIDO2) sebagai produk untuk sementara, diperiksa lewat `CheckEntitlement` |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | Penyesuaian di PRD Authentication dan Identity sudah diterapkan |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

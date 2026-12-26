@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Corporate — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.3.0
+**Versi Dokumen:** 0.4.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -299,7 +299,7 @@ flowchart TB
 
 ### Identity → Corporate (admin awal)
 **Relasi:** Customer/Supplier, Identity sebagai Upstream; Corporate memakai Anti-Corruption Layer (`IdentityPort`).
-**Sinkron [P]:** `ValidateInitialAdmins`, `CreateInitialAdmins`. Keduanya belum ada di PRD Identity (§20.4).
+**Sinkron [P]:** `ValidateInitialAdmins`, `CreateInitialAdmins`. Kontraknya ada di §11.5 PRD Identity.
 **Mengapa bukan event:** nama, email, dan nomor ponsel admin tidak boleh berada di Kafka, dan Corporate membutuhkan jawaban berhasil atau ditolak.
 
 ### Authority → Corporate
@@ -1650,8 +1650,8 @@ Nominal dikirim sebagai string desimal. Pemanggil baru, misalnya Product License
 |---|---|---|---|---|
 | `CheckPermission` | Authority | `identity_id`, `action`, `corporate_id`, `attributes` | izinkan / tolak | [C] |
 | `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | sukses, aman diulang; `IDENTITY_NOT_PROJECTED` dapat diulang | [P], PRD Authority |
-| `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], §20.4 |
-| `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` dapat diulang | [P], §20.4 |
+| `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], §11.5 PRD Identity |
+| `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` dapat diulang | [P], §11.5 PRD Identity |
 
 `ValidateInitialAdmins` hanya pemeriksaan awal dan tidak memesan username atau email. Keputusan akhir tetap ada pada `CreateInitialAdmins`.
 
@@ -2380,7 +2380,7 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 | R-02 | Teknis | Onboarding tertahan di antara modul | Sedang | Sedang | Kemajuan tersimpan, percobaan ulang idempoten, dan alert | Platform Engineering |
 | R-03 | Keamanan | RPC onboarding melewati dual control di Identity | Tinggi | Rendah | Pemanggil dibatasi, satu kali per korporasi, maker dan signer diteruskan untuk audit | Security Architecture |
 | R-04 | Konsistensi data | Status korporasi berbeda di modul lain | Tinggi | Rendah | Payload lengkap, `source_version`, dan rekonsiliasi harian | Platform Engineering |
-| R-05 | Integrasi | PRD Identity dan Authority belum memuat RPC yang dibutuhkan | Tinggi | Tinggi | Sepakati §20.4 sebelum implementasi | Chief Architect |
+| R-05 | Integrasi | RPC Identity dan Authority sudah dispesifikasikan tetapi belum dibangun | Tinggi | Sedang | Bangun RPC itu sebelum onboarding diuji menyeluruh | Chief Architect |
 | R-06 | Operasional | Limit lupa ditetapkan sehingga transaksi korporasi baru ditolak | Sedang | Sedang | Peringatan `NO_LIMITS` saat registrasi diperiksa | Corporate Banking Operations |
 | R-07 | Keamanan | Dua orang dalam bersekongkol | Tinggi | Rendah | Histori dan event ke Audit; risiko sisa diterima | CISO |
 | R-08 | Operasional | Suspensi mendesak tertunda karena menunggu signer | Tinggi | Sedang | Putuskan OQ-05; sementara itu Fraud menyuspensi identitas satu per satu | Fraud, Corporate Banking Operations |
@@ -2432,7 +2432,7 @@ Seluruhnya berada di bounded context Corporate.
 
 | ID | Asumsi | Akibat bila salah |
 |---|---|---|
-| A-01 | "Authorization" di PRD Identity adalah Authority Module | Relasi §6 dipetakan ulang |
+| A-01 | Terkonfirmasi: "Authorization" pada versi awal PRD Identity adalah Authority Module | — |
 | A-02 | Satu korporasi memiliki satu CIF | CIF menjadi daftar |
 | A-03 | Seluruh korporasi berbadan hukum Indonesia dan memiliki NPWP | Tambah tipe pengenal legal |
 
@@ -2452,15 +2452,15 @@ Seluruhnya berada di bounded context Corporate.
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
-PRD lain belum diubah. Hal berikut perlu disetujui dan diperbarui sebelum implementasi:
+Seluruh perubahan berikut sudah diterapkan pada 2026-12-26.
 
-| PRD | Bagian | Penyesuaian |
-|---|---|---|
-| Identity | FR-BANK-001, `ONBOARD_CORPORATE` | Pengajuan `ONBOARD_CORPORATE` diganti RPC `CreateInitialAdmins` dari Corporate, karena persetujuannya sudah terjadi di Corporate |
-| Identity | §6.2, §11 | Tambah `ValidateInitialAdmins` dan `CreateInitialAdmins`; catat sebagai pengecualian dual control di Identity |
-| Authentication | §6.2 | Beri nama RPC kebijakan MFA: `GetMfaPolicy` |
-| Workflow | OQ-05 | Catat bahwa limit korporasi dimiliki Corporate; limit per pengguna dijawab PRD Authority |
-| Konvensi Platform | §6 | Contoh `corporate_id` di header memakai awalan `corp_`, sedangkan DDL memakai UUID; samakan formatnya |
+| PRD | Bagian | Penyesuaian | Diterapkan di |
+|---|---|---|---|
+| Identity | FR-BANK-001, `ONBOARD_CORPORATE` | Pengajuan `ONBOARD_CORPORATE` diganti RPC `CreateInitialAdmins` dari Corporate, karena persetujuannya sudah terjadi di Corporate | v0.2.0 |
+| Identity | §6.2, §11 | Tambah `ValidateInitialAdmins` dan `CreateInitialAdmins`; catat sebagai pengecualian dual control di Identity | v0.2.0 |
+| Authentication | §6.2 | Beri nama RPC kebijakan MFA: `GetMfaPolicy` | v1.1.0 |
+| Workflow | OQ-05 | Catat bahwa limit korporasi dimiliki Corporate; limit per pengguna dijawab PRD Authority | v0.2.0 |
+| Konvensi Platform | §6 | Contoh `corporate_id` di header memakai awalan `corp_`, sedangkan DDL memakai UUID; samakan formatnya | v0.2.0 |
 
 ---
 
@@ -2471,6 +2471,7 @@ PRD lain belum diubah. Hal berikut perlu disetujui dan diperbarui sebelum implem
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Simpan draf (FR-CHG-007); Authority menjadi konsumen event status |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Menetapkan bahwa lisensi produk bukan bagian onboarding (D-10) |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | Penyesuaian di PRD Identity, Authentication, Workflow, dan Konvensi Platform sudah diterapkan |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

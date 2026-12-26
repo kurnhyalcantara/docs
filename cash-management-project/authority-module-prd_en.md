@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Authority Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.3.0
+**Document Version:** 0.4.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -38,7 +38,7 @@
 
 The Authority Module is the single source of truth for **what each user may do**: their roles, the permissions those roles give, their transaction limits, and the accounts they may use. Other modules ask Authority before carrying out a sensitive action.
 
-This document is the second of three PRDs: Corporate, Authority, and Product License. The Identity and Authentication PRDs call the same context "Authorization".
+This document is the second of three PRDs: Corporate, Authority, and Product License. Earlier versions of the Identity and Authentication PRDs called this context "Authorization".
 
 ## Background and Problem
 
@@ -282,11 +282,11 @@ flowchart TB
 
     BFF -->|REST| GW
     GW -->|REST + X-Authenticated-User| AZ
-    ID -->|"gRPC: check permission"| AZ
+    ID -->|"gRPC: check permission, last maker/signer"| AZ
     CO -->|"gRPC: check permission, initial roles"| AZ
     WF -->|"gRPC: check permission"| AZ
     TX -->|"gRPC: transaction authority"| AZ
-    AU -->|"gRPC: GetRoles"| AZ
+    AU -->|"gRPC: GetRoles, CheckPermission"| AZ
     ID -->|"identity events"| AZ
     CO -->|"corporate status events"| AZ
     AC -.->|"account events"| AZ
@@ -308,10 +308,12 @@ flowchart TB
 ### Authority → Authentication
 **Relationship:** Customer/Supplier, Authority is Upstream.
 **Synchronous [P]:** `GetRoles` when an Access Token is issued or refreshed. On failure the token is issued with empty `roles`: the user stays logged in, but the coarse filter closes admin endpoints until the token is refreshed.
+`CheckPermission` is called before a `client_secret` is issued (`auth.client_secret.issue`).
 
 ### Identity → Authority
 **Relationship:** Identity is Upstream [C]; Authority uses an Anti-Corruption Layer.
 **Asynchronous:** `IdentityCreated`, `IdentityDeactivated`, `IdentityAnonymized` [C]; `IdentitySuspended`, `IdentityReactivated`, `BreakGlassBootstrapExecuted` [P].
+**Synchronous [P]:** Identity calls `CheckAdminRemoval` before an admin is suspended or deactivated (FR-ASG-006).
 
 ### Corporate → Authority
 **Relationship:** two-way, per §6.2 of the Corporate PRD.
@@ -575,7 +577,8 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 **Main flow:**
 1. At submission and approval, compute coverage after the change.
 2. Refuse if the state changes from `COVERED` to not covered.
-3. If lost because of an event, change to `AT_RISK` and emit `AdministrativeCoverageChanged`.
+3. For an admin suspension or deactivation in Identity, `CheckAdminRemoval` answers `LAST_MAKER` or `LAST_SIGNER` when a `COVERED` scope would lose that function; Identity then refuses it.
+4. If lost because of an event, change to `AT_RISK` and emit `AdministrativeCoverageChanged`.
 
 **Alternative flow:** A scope already `AT_RISK` can still be repaired step by step.  
 **Exception flow:** The change removes coverage → `ERR-AZ-006`.  
@@ -872,6 +875,7 @@ All user stories belong to the Authority bounded context.
 **Acceptance Criteria:**
 - **Given** the revocation of Sari's `corporate_sysadmin` is approved, **When** Sari tries to sign with an old token, **Then** `CheckPermission` answers deny.
 - **Given** Sari is the only signer, **When** the revocation is submitted, **Then** the system returns `ERR-AZ-006`.
+- **Given** Sari is the only signer, **When** Identity calls `CheckAdminRemoval` to deactivate them, **Then** the answer is `LAST_SIGNER` and the deactivation is refused.
 
 **Negative scenarios:**
 - Submitting the same state → `ERR-AZ-008`.
@@ -1184,11 +1188,11 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-    ID["Identity"] -->|CheckPermission| AZ["Authority"]
+    ID["Identity"] -->|"CheckPermission, CheckAdminRemoval"| AZ["Authority"]
     CO["Corporate"] -->|"CheckPermission, AssignInitialRoles"| AZ
     WF["Workflow"] -->|"CheckPermission, CheckPermissions"| AZ
     TX["Transaction"] -->|CheckTransactionAuthority| AZ
-    AU["Authentication"] -->|GetRoles| AZ
+    AU["Authentication"] -->|"GetRoles, CheckPermission"| AZ
 ```
 
 Authority sits at the end of the chain: many services call it, but it calls none synchronously. Data from other modules arrives through events and is stored as minimal projections.
@@ -1226,8 +1230,8 @@ Permission names follow the owning module's PRD. The `transaction.payment.*` per
 | `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | `bank_viewer` permissions plus `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
 | `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | `bank_viewer` permissions plus `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
-| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit` | `OWN_CORPORATE` |
-| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve` | `OWN_CORPORATE` |
+| `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit`, `auth.client_secret.issue` | `OWN_CORPORATE` |
+| `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve`, `auth.client_secret.issue` | `OWN_CORPORATE` |
 | `payment_viewer` | `CORPORATE_USER` | — | `transaction.payment.read` | `OWN_CORPORATE` |
 | `payment_maker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.create` | `OWN_CORPORATE` |
 | `payment_checker` | `CORPORATE_USER` | — | `transaction.payment.read`, `transaction.payment.check` | `OWN_CORPORATE` |
@@ -1410,10 +1414,11 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
 
 | RPC | Caller | Request | Response | Status |
 |---|---|---|---|---|
-| `CheckPermission` | Identity, Corporate, Workflow | `identity_id`, `action`, `corporate_id` (empty for the bank realm), `attributes` | `allowed`, `reason` | [C] |
+| `CheckPermission` | Identity, Authentication, Corporate, Workflow, Product License | `identity_id`, `action`, `corporate_id` (empty for the bank realm), `attributes` | `allowed`, `reason` | [C] |
 | `CheckPermissions` | Workflow | `identity_ids[]`, `action`, `corporate_id`, `attributes` | `results[]` (`identity_id`, `allowed`, `reason`) | [P] |
 | `CheckTransactionAuthority` | Transaction | `identity_id`, `corporate_id`, `action`, `transaction_type`, `currency`, `account_id` | `allowed`, `reason`, `per_transaction`, `daily`, `authority_version` | [P] |
 | `GetRoles` | Authentication | `identity_id` | `roles[]` | [P] |
+| `CheckAdminRemoval` | Identity | `identity_id` | `allowed`, `reason` (`LAST_MAKER`, `LAST_SIGNER`) | [P] |
 | `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Success; errors `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010`, `ERR-AZ-011` | [P] |
 
 Denial reasons: `UNKNOWN_IDENTITY`, `IDENTITY_NOT_ACTIVE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PERMISSION`, `NO_PERMISSION`, `OUT_OF_SCOPE`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`. Reasons are only for the caller's logs and are not shown to users.
@@ -2149,7 +2154,7 @@ All items belong to the Authority bounded context.
 
 | ID | Assumption | Consequence if wrong |
 |---|---|---|
-| A-01 | "Authorization" and "Role Management" in other PRDs are the Authority Module | The §6 relationships are remapped |
+| A-01 | Confirmed: "Authorization" and "Role Management" in earlier versions of other PRDs are the Authority Module | — |
 | A-02 | Transaction permission names follow the `transaction.payment.*` pattern | The catalog is adjusted before Transaction is released |
 | A-03 | A `DEACTIVATED` identity cannot be reactivated | Revocation would need to be reversible |
 
@@ -2163,15 +2168,16 @@ All items belong to the Authority bounded context.
 
 ## 20.4 Changes Needed in Other PRDs
 
-The other PRDs have not been changed for the following:
+All of the following changes were applied on 2026-12-26.
 
-| PRD | Section | Change |
-|---|---|---|
-| Authentication | FR-TOKEN-001 | State the source of the `roles` claim: `GetRoles` on Authority, and an empty value on failure |
-| Identity | §6.2, FR-BANK-004 | State that Authority also uses `IdentitySuspended`, `IdentityReactivated`, and `BreakGlassBootstrapExecuted`, and that the bootstrap continues in Authority |
-| Identity | §7.4 | The `CheckPermission` contract already matches; the name "Authorization" can be aligned to Authority |
-| Workflow | OQ-05, §6.3 | Per-user limits belong to Authority; `CheckPermissions` is now available |
-| Workflow | §16.4 | The sentence about a person holding both Corporate Admin and SysAdmin permissions no longer applies (BR-AZ-017) |
+| PRD | Section | Change | Applied in |
+|---|---|---|---|
+| Authentication | FR-TOKEN-001 | State the source of the `roles` claim: `GetRoles` on Authority, and an empty value on failure | v1.1.0 |
+| Identity | §6.2, FR-BANK-004 | State that Authority also uses `IdentitySuspended`, `IdentityReactivated`, and `BreakGlassBootstrapExecuted`, and that the bootstrap continues in Authority | v0.2.0 |
+| Identity | §7.4 | The `CheckPermission` contract already matches; the name "Authorization" can be aligned to Authority | v0.2.0 |
+| Identity | FR-LIFE-005 | Call `CheckAdminRemoval` so the last maker or signer is not suspended or deactivated | v0.2.0 |
+| Workflow | OQ-05, §6.3 | Per-user limits belong to Authority; `CheckPermissions` is now available | v0.2.0 |
+| Workflow | §16.4 | The sentence about a person holding both Corporate Admin and SysAdmin permissions no longer applies (BR-AZ-017) | v0.2.0 |
 
 ---
 
@@ -2182,6 +2188,7 @@ The other PRDs have not been changed for the following:
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the separation of maker and signer roles (BR-AZ-017), limits for Makers and Signers (BR-AZ-018), and the combined daily limit (BR-AZ-019) |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Added the `license.*` permissions to the role catalog |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | Added `CheckAdminRemoval` and the `auth.client_secret.issue` permission; the changes in other PRDs have been applied |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

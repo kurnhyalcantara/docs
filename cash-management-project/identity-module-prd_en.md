@@ -1,10 +1,10 @@
 # Product Requirements Document
 ## Identity Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-21
+**Date:** 2026-12-26
 **Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD)
 
 ---
@@ -43,7 +43,7 @@ The Authentication Module proves that someone *is* a given identity; the Identit
 
 In cash management, a single identity that is created wrongly, not deactivated on time, or whose contact is changed without control can be used to divert corporate funds. The module must therefore be designed with:
 
-- **Dual control on every change** — no single person can create, change, or deactivate an identity alone; every change goes through a **maker-signer** flow
+- **Dual control on every change** — no single person can create, change, or deactivate an identity alone; every change goes through a **maker-signer** flow. For a corporate's initial admins, approval happens in Corporate during onboarding (FR-BANK-001)
 - **Corporate self-service** — corporate admins manage their own users without depending on the bank, so staff turnover at the corporate is reflected on the platform immediately
 - **Availability on the login path** — identity resolution is on the critical path of every login; the module must be as resilient as the Authentication Module
 - **Personal data protection** — identity data is personal data under Law No. 27 of 2022 on Personal Data Protection (UU PDP); its collection, storage, access, and deletion must be accountable
@@ -115,10 +115,11 @@ Identity provides the platform capability of **Principal Registry and Identity L
 | Password verification, MFA, sessions, tokens | Authentication Context | Proving control of an identity differs from recording the identity |
 | Storage of API client `client_secret` | Authentication Context | A secret is a credential; Identity only records the client's existence and status |
 | Account lockout from failed logins | Authentication Context | Lockout is a response to authentication attempts, not an identity status |
-| Roles and permissions (including admin maker/signer rights) | Authorization / Role Management Context | Deciding allowed actions is separate from identity existence |
-| Transaction limits and transaction approval matrices | Workflow Context | Amount-based approval of financial transactions is a transaction business process |
+| Roles and permissions (including admin maker/signer rights) | Authority Context | Deciding allowed actions is separate from an identity's existence |
+| Transaction limits | Corporate Context (corporate limits), Authority Context (per-user limits) | Amount limits are corporate policy and user authority |
+| Transaction approval matrices | Workflow Context | Amount-based approval of financial transactions is a transaction business process |
 | Corporate registration, `company_code`, accounts | Corporate Management Context | A corporate is a separate business entity with its own lifecycle |
-| Products a corporate may use (e.g., API/host-to-host) | Product Licensing Context | Commercial entitlement is not an identity attribute |
+| Products a corporate may use (e.g., Fund Transfer) | Product License Context | Commercial entitlement is not an identity attribute |
 | Email/SMS delivery | Notification Context | Identity only provides contacts and emits events |
 | Fraud scoring | Fraud/Risk Context | Fraud can order a suspension, but scoring is outside Identity |
 | Long-term audit storage | Audit Context | Identity emits events; Audit stores and reports |
@@ -133,14 +134,14 @@ Domain Discovery was performed using the Event Storming methodology, examining t
 
 | Actor | Type | Interaction Pattern |
 |---|---|---|
-| Bank Administrator | Human | Bank Administration Portal (VPN, through the Laravel BFF). Creates the first corporate admins at onboarding, manages bank-realm users, and acts on behalf of a corporate in emergencies (bank-assisted). Acts as maker or signer on the bank side |
+| Bank Administrator | Human | Bank Administration Portal (VPN, through the Laravel BFF). Registers the first corporate admins through onboarding in Corporate, manages bank-realm users, and acts on behalf of a corporate in emergencies (bank-assisted). Acts as maker or signer on the bank side |
 | Corporate Admin — Maker | Human | Corporate Portal (through the Next.js BFF). Proposes creation, changes, suspension, reactivation, and deactivation of the corporate's users and API clients |
 | Corporate Admin — Signer | Human | Corporate Portal or the Mobile Approval app. Reviews, then signs or rejects requests from a maker in the same corporate |
 | Corporate User | Human | Corporate Portal / Mobile Approval. Views their own profile and verifies new contacts; cannot change their own identity directly |
 | API Client (Machine) | System | Registered by a corporate admin; resolved by Authentication during the OAuth2 Client Credentials flow |
 | Authentication Service | System | Calls `ResolveIdentity` / `ResolveClient` (gRPC) on every login; subscribes to identity lifecycle events; emits `LoginSucceeded`, which Identity uses for dormancy |
-| Corporate Management Service | System | Source of `company_code`, corporate status, and corporate administration policy; its events are consumed by Identity |
-| Authorization Service | System | Answers `CheckPermission` from Identity on every maker-signer action; subscribes to identity lifecycle events |
+| Corporate Management Service | System | Creates initial corporate admins through `CreateInitialAdmins`; source of `company_code`, corporate status, and corporate administration policy; its events are consumed by Identity |
+| Authority Service | System | Answers `CheckPermission` from Identity on every maker-signer action; subscribes to identity lifecycle events |
 | Notification Service | System | Subscribes to Identity events (invitations, contact verification, requests awaiting signature); reads contacts through `GetContactPoints` |
 | Fraud/Risk System | System | Sends identity suspension commands; subscribes to Identity events |
 | Audit System | System | Event subscriber |
@@ -149,8 +150,8 @@ Domain Discovery was performed using the Event Storming methodology, examining t
 ## 3.2 Key Domain Events Discovered (Raw)
 
 1. Corporate registered (from Corporate Context)
-2. Corporate onboarding with the initial list of corporate admins proposed by a Bank Administrator (bank maker)
-3. Corporate onboarding signed by a Bank Administrator (bank signer); each admin's initial password sent
+2. Corporate onboarding with the initial list of corporate admins proposed in Corporate by a Bank Administrator (bank maker)
+3. Corporate onboarding signed in Corporate by a Bank Administrator (bank signer); Corporate asks Identity to create the admins, then each admin's initial password is sent
 4. Identity change request submitted (maker)
 5. Identity change request signed (signer)
 6. Identity change request rejected
@@ -212,7 +213,7 @@ A party that can be authenticated: a person (corporate user or bank user) or a s
 **Principal Type**
 An identity classification that cannot change after creation:
 - **BANK_ADMINISTRATOR** — internal bank user in the bank realm; not bound to a corporate; MFA always mandatory in Authentication (BR-003 of the Authentication PRD)
-- **CORPORATE_ADMIN** — corporate user who manages other users of their corporate; their maker/signer rights are set in the Authorization Context. May not perform cash management transactions (segregation of duties); a person who also transacts needs a separate CORPORATE_USER identity with a different email and mobile number (see Contact Point)
+- **CORPORATE_ADMIN** — corporate user who manages other users of their corporate; their maker/signer rights are set in the Authority Context. May not perform cash management transactions (segregation of duties); a person who also transacts needs a separate CORPORATE_USER identity with a different email and mobile number (see Contact Point)
 - **CORPORATE_USER** — corporate user who performs cash management operations (creating, approving, releasing transactions)
 - **API_CLIENT** — corporate-owned system calling the Public API through OAuth2 Client Credentials
 
@@ -323,10 +324,11 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
 | Passwords, MFA factors, `client_secret` | Credentials are owned by Authentication |
 | Lockout from failed logins | A security response to authentication attempts |
 | Sessions, tokens, devices | Authenticated state is owned by Authentication |
-| Admin maker vs. signer rights, transaction roles | Permissions are owned and evaluated by Authorization; Identity only asks |
-| Transaction approval matrices and limits | Financial transaction workflow |
+| Admin maker vs. signer rights, transaction roles | Permissions are owned and evaluated by Authority; Identity only asks |
+| Transaction approval matrices | Workflow Context |
+| Transaction limits | Corporate Context (corporate limits), Authority Context (per-user limits) |
 | Corporate data, `company_code`, accounts | Corporate Management Context |
-| API/host-to-host product licensing | Product Licensing Context |
+| Product licensing | Product License Context |
 | Email/SMS delivery | Notification Context |
 | Long-term immutable audit storage | Audit Context |
 
@@ -336,7 +338,7 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
 
 **Identity maker-signer lives in Identity, not in the Workflow Context.** The Workflow Context is designed for amount-based approval of financial transactions and approval matrices. Identity changes have different rules (signer cannot be the subject, minimum admin rule, stale requests) that can only be checked against identity data, and requests contain personal data that must not leave Identity. Keeping it in Identity keeps change application atomic within one database transaction.
 
-**Principal type in Identity, admin rights in Authorization.** Identity only knows that someone is a CORPORATE_ADMIN, which is enough to enforce the minimum admin rule. Whether that admin may be a maker, a signer, or both is set in the Authorization Context. Identity asks Authorization synchronously every time a request is submitted, signed, or rejected, instead of reading `roles` from the access token. The reason: an access token is valid for up to 15 minutes, so a revoked signer right would still be carried by the old token; for dual control in cash management, revocation must take effect immediately. This dependency exists only on low-frequency maker-signer actions, not on the login path.
+**Principal type in Identity, admin rights in Authority.** Identity only knows that someone is a CORPORATE_ADMIN, which is enough to enforce the minimum admin rule. Whether that admin may be a maker or a signer (never both, BR-AZ-017 of the Authority PRD) is set in the Authority Context. Identity asks Authority synchronously every time a request is submitted, signed, or rejected, instead of reading `roles` from the access token. The reason: an access token is valid for up to 15 minutes, so a revoked signer right would still be carried by the old token; for dual control in cash management, revocation must take effect immediately. This dependency exists only on low-frequency maker-signer actions, not on the login path.
 
 **API client in Identity, secret in Authentication.** An API client is a principal like a human user: it belongs to a corporate, has someone responsible for it, and must be suspendable when the corporate asks. Its secret is a credential, so it is generated, stored, and rotated by Authentication.
 
@@ -356,7 +358,7 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
                                   │ corporate events (ACL + local projection)
                                   ▼
  ┌──────────────┐   OHS/PL  ┌──────────────────────────┐   event   ┌──────────────────┐
- │Authentication│◄─────────►│      Identity Module      │◄─────────►│  Authorization   │
+ │Authentication│◄─────────►│      Identity Module      │◄─────────►│    Authority     │
  │ (Customer)   │ gRPC+event│      (Core Domain)        │CheckPerm. │  (two-way)       │
  └──────────────┘           └──┬─────────┬─────────┬───┘           └──────────────────┘
                                │         │         │
@@ -367,7 +369,6 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
                      │ (Downstream) │ │       │ │              │
                      └──────────────┘ └───────┘ └──────────────┘
 
-  Product Licensing (Upstream) ──► checked when registering an API client
   Corporate Portal BFF / Bank Administration Portal BFF ──► Identity REST (through the internal API Gateway)
 ```
 
@@ -388,7 +389,7 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
 
 **Initial password:** when an identity creation request is signed, Identity emits `IdentityCreated`. Authentication consumes it, generates an initial password for that identity, and forwards it to the Notification Context for delivery to the new user's contact. Identity never sees that password. This applies to:
 - a new CORPORATE_USER (or additional CORPORATE_ADMIN), when a corporate admin signer signs the user creation request;
-- the initial list of CORPORATE_ADMINs for a corporate, when a Bank Administrator signer signs the corporate onboarding request. One onboarding request may contain several new admins; each admin receives their own initial password.
+- the initial list of CORPORATE_ADMINs for a corporate, when Corporate calls `CreateInitialAdmins` after the onboarding is signed in Corporate. One call contains several new admins; each admin receives their own initial password.
 
 Details of this flow (generation, 72-hour validity, and mandatory change at first login) are specified in the Authentication PRD (FR-PWD-008).
 
@@ -397,11 +398,20 @@ Details of this flow (generation, 72-hour validity, and mandatory change at firs
 
 Administration policy read from Corporate: the number of signers required (Phase 1: one) and the dormancy period if the corporate uses a value other than the default (90 days).
 
-### Identity ↔ Authorization / Role Management
+**Initial admins (synchronous, gRPC):** Corporate calls `ValidateInitialAdmins` when an onboarding is submitted and approved, then `CreateInitialAdmins` once it is approved (FR-BANK-001). Admins' personal data never passes through Kafka.
+
+**Reconciliation:** Identity compares its projection with Corporate's `ListCorporates` every day.
+
+### Identity → Workflow
+**Relationship:** Identity is Upstream. Workflow calls `ValidateIdentities` (gRPC) to check a set of assigned users, and subscribes to `IdentitySuspended`, `IdentityReactivated`, and `IdentityDeactivated`.
+
+### Identity ↔ Authority
 **Relationship:** Two-way.
-- **Events (Identity Upstream):** Authorization subscribes to `IdentityCreated`, `IdentityDeactivated`, and `IdentityAnonymized` to create or clean up role assignments.
-- **Permission check (Authorization Upstream, Customer/Supplier):** Identity calls `CheckPermission(identity_id, action, corporate_id)` (internal gRPC) through an Anti-Corruption Layer on every `SubmitChangeRequest`, `SignChangeRequest`, and `RejectChangeRequest`, with actions such as `identity.request.submit` and `identity.request.sign`. Results are not cached, so revocation of maker/signer rights takes effect immediately.
-- **When Authorization is unavailable:** maker-signer actions are rejected (fail secure) with a retryable error. Identity resolution for login is unaffected because it does not depend on Authorization.
+The name "Authorization" in earlier versions refers to the same module.
+- **Events (Identity Upstream):** Authority subscribes to `IdentityCreated`, `IdentitySuspended`, `IdentityReactivated`, `IdentityDeactivated`, `IdentityAnonymized`, and `BreakGlassBootstrapExecuted` to maintain its identity projection, withhold or clean up authority, and allow the bank role bootstrap.
+- **Permission check (Authority Upstream, Customer/Supplier):** Identity calls `CheckPermission(identity_id, action, corporate_id)` (internal gRPC) through an Anti-Corruption Layer on every `SubmitChangeRequest`, `SignChangeRequest`, and `RejectChangeRequest`, with actions such as `identity.request.submit` and `identity.request.sign`. Results are not cached, so revocation of maker/signer rights takes effect immediately.
+- **Last maker/signer check:** Identity calls `CheckAdminRemoval(identity_id)` before an admin is suspended or deactivated (FR-LIFE-005), because only Authority knows how roles are assigned.
+- **When Authority is unavailable:** maker-signer actions are rejected (fail secure) with a retryable error. Identity resolution for login is unaffected because it does not depend on Authority.
 - `roles` in the access token may still be used by the API Gateway for coarse filtering (e.g., only tokens with an admin role may reach Identity admin endpoints), but it is not the basis for maker-signer decisions.
 
 ### Identity → Notification
@@ -413,11 +423,8 @@ Administration policy read from Corporate: the number of signers required (Phase
 ### Fraud/Risk ↔ Identity
 **Relationship:** Identity is Upstream for events (Fraud subscribes to contact change and deactivation events as risk signals). Fraud may send a `SuspendIdentity` command with reason `FRAUD`; this command is the only identity change without maker-signer, because it must take effect immediately. Reactivation from a `FRAUD` suspension can only be done by Bank Administrators (bank maker-signer), not by corporate admins.
 
-### Product Licensing → Identity
-**Relationship:** Product Licensing is Upstream. When an API client registration request is submitted, Identity checks that the corporate holds the API/host-to-host product license. The check happens only at submission and signing, not on the login path.
-
 ### Portal BFF → Identity
-**Relationship:** The Corporate Portal BFF (Next.js) and Bank Administration Portal BFF (Laravel) call Identity REST through the internal API Gateway with the user's access token. Identity determines the caller's identity, realm, and corporate from token claims (`sub`, `corporate_id`, `aud`), never from the request body; maker/signer rights are checked with Authorization as above. No Identity endpoint is reachable from the internet without going through a gateway.
+**Relationship:** The Corporate Portal BFF (Next.js) and Bank Administration Portal BFF (Laravel) call Identity REST through the internal API Gateway with the user's access token. Identity determines the caller's identity, realm, and corporate from token claims (`sub`, `corporate_id`, `aud`), never from the request body; maker/signer rights are checked with Authority as above. No Identity endpoint is reachable from the internet without going through a gateway.
 
 ---
 
@@ -505,8 +512,7 @@ Outbound ports to other contexts:
 
 | Port | Adapter | Operations |
 |---|---|---|
-| `AuthorizationPort` | gRPC to Authorization | `CheckPermission(identity_id, action, corporate_id, attributes)` |
-| `ProductLicensingPort` | gRPC to Product Licensing | `HasProduct(corporate_id, product_code)` |
+| `AuthorityPort` | gRPC to Authority | `CheckPermission(identity_id, action, corporate_id, attributes)`, `CheckAdminRemoval(identity_id)` |
 | `SecureMessagingPort` | gRPC to Notification | `SendSecureMessage(identity_id, contact_point, template, params)` for verification codes |
 | `EventPublisherPort` | Outbox → Kafka | Domain event publication |
 
@@ -523,7 +529,7 @@ Every identity receives an `identity_id` (UUID) at creation. The `identity_id` n
 - `BANK_ADMINISTRATOR` exists only in the `BANK` realm and has no `corporate_id`.
 - `CORPORATE_ADMIN`, `CORPORATE_USER`, and `API_CLIENT` exist only in the `CORPORATE` realm and must have a `corporate_id`.
 - Principal type cannot change. Moving someone from admin to transaction user (or vice versa) is done by deactivating the old identity and creating a new one.
-- A CORPORATE_ADMIN may not perform cash management transactions. Identity guarantees this through `principal_type`; enforcement in transaction services is done by Authorization and downstream services based on that type.
+- A CORPORATE_ADMIN may not perform cash management transactions. Identity guarantees this through `principal_type`; enforcement in transaction services is done by Authority and downstream services based on that type.
 
 **FR-IDN-003: Username Rules**
 - 3–64 characters: letters, digits, dot, underscore, hyphen; starts with a letter or digit.
@@ -574,13 +580,12 @@ For the bank realm, effective status equals identity status. Only `ACTIVE` may p
 | `DEACTIVATE_IDENTITY` | Identity or API client | As above |
 | `CREATE_API_CLIENT` | New API client | Corporate admin, Bank Administrator (bank-assisted) |
 | `UPDATE_API_CLIENT` | API client | Corporate admin, Bank Administrator (bank-assisted) |
-| `ONBOARD_CORPORATE` | Initial list of CORPORATE_ADMINs for a corporate | Bank Administrator |
 
 **FR-CR-002: Request Submission (Maker)**
 1. Identity determines the maker's identity, realm, and corporate from token claims (`sub`, `corporate_id`), not from the body.
-2. Identity calls `CheckPermission(maker, "identity.request.submit", corporate_id, {request_type, target_principal_type})` on Authorization. Denied → `ERR-CR-007`. Authorization unavailable → `ERR-CR-008` (retryable).
+2. Identity calls `CheckPermission(maker, "identity.request.submit", corporate_id, {request_type, target_principal_type})` on Authority. Denied → `ERR-CR-007`. Authority unavailable → `ERR-CR-008` (retryable).
 3. Validate the payload by type (format, provisional uniqueness, target existence, valid status transition).
-4. Pending request lock: if the target already has a `PENDING` request → `ERR-CR-012`. For `CREATE_IDENTITY`, the lock applies to the proposed (realm, username) pair; for `ONBOARD_CORPORATE`, to the corporate.
+4. Pending request lock: if the target already has a `PENDING` request → `ERR-CR-012`. For `CREATE_IDENTITY`, the lock applies to the proposed (realm, username) pair.
 5. Store with status `PENDING`, `target_version` = the target's current version, and `expires_at` = now + 7 days.
 6. Emit `ChangeRequestSubmitted`.
 
@@ -638,6 +643,12 @@ When `CREATE_IDENTITY` is signed: the identity is created `ACTIVE`, email stored
 **FR-LIFE-005: Minimum Admin Rule**
 `SUSPEND_IDENTITY` or `DEACTIVATE_IDENTITY` on an admin (CORPORATE_ADMIN, or BANK_ADMINISTRATOR for the bank realm) is rejected with `ERR-IDN-006` if it would leave fewer than two ACTIVE admins in that realm. Exceptions, because they cannot be deferred: bank-assisted actions, Fraud suspension, dormancy suspension, and corporate closure. When an exception leaves a corporate with fewer than two active admins, Identity emits `AdminDeficitDetected` so bank operations contacts the corporate.
 
+The same rule protects how roles are split: an admin who is the last active maker or signer in their realm cannot be suspended or deactivated. Because Authority owns roles, Identity calls `CheckAdminRemoval` at submission and again at signing, before the database transaction starts.
+- An answer of `LAST_MAKER` or `LAST_SIGNER` → `ERR-IDN-006`. A replacement is given the role first, or the corporate uses bank-assisted.
+- Authority unavailable → `ERR-CR-008` (retryable).
+- The exceptions are the same as above; for exceptions, `CheckAdminRemoval` is not called.
+- Two changes signed at nearly the same time can still get through before Authority receives the first event. Authority detects this as `AT_RISK` and notifies the bank.
+
 **FR-LIFE-006: Impact of Corporate Status**
 - `CorporateSuspended`: identity statuses do not change; the effective status of all the corporate's identities becomes SUSPENDED. Identity emits `CorporateIdentitiesSuspended` (one event per corporate, not per identity) so Authentication performs a bulk force logout.
 - `CorporateReactivated`: effective status follows identity status again; `CorporateIdentitiesReactivated` is emitted.
@@ -685,7 +696,7 @@ Email and mobile number are each globally unique among `UNVERIFIED` or `VERIFIED
 **FR-CLIENT-001: API Client Registration**
 - Through `CREATE_API_CLIENT` (maker-signer) by a corporate admin or bank-assisted.
 - Data: name (unique per corporate), description, technical owner (an ACTIVE CORPORATE_ADMIN or CORPORATE_USER in the same corporate), and allowed IP CIDR list (optional).
-- At submission and signing, Identity checks `HasProduct(corporate_id, "API_ACCESS")` with Product Licensing. Not licensed → `ERR-CR-011`.
+- API client registration does not require a product license.
 - `client_id` is generated by the system at signing (`cli_` + 24 random characters), globally unique.
 - `IdentityCreated` with `principal_type = API_CLIENT` is emitted. Generating and handing over the `client_secret` is the responsibility of Authentication: the secret is shown once in the Corporate Portal to a corporate admin and is never sent by email or through Kafka (FR-TOKEN-008 of the Authentication PRD).
 
@@ -697,12 +708,15 @@ Suspension, reactivation, and deactivation of API clients follow FR-LIFE-002 to 
 
 ## 8.6 Onboarding, Bank Realm, and Bank Assistance
 
-**FR-BANK-001: Corporate Onboarding**
-1. The corporate is already registered in the Corporate Context (`CorporateRegistered` already projected).
-2. A bank maker submits `ONBOARD_CORPORATE` containing at least two CORPORATE_ADMINs (username, profile, email, mobile) and the onboarding document number.
-3. A bank signer signs. All admins are created in one transaction; one failure (e.g., non-unique email) → all are rolled back.
+**FR-BANK-001: Initial Corporate Admins**
+Onboarding is submitted and signed in Corporate (Corporate PRD FR-ONB-001 and FR-ONB-002). Identity does not repeat maker-signer; it only serves two RPCs from Corporate.
+1. `ValidateInitialAdmins` checks the format and uniqueness of usernames, emails, and mobile numbers, then returns every violation (`ref`, `field`, `reason`). It reserves nothing.
+2. `CreateInitialAdmins` requires the corporate to be projected already (otherwise → `CORPORATE_NOT_PROJECTED`, retryable) and ACTIVE, at least two CORPORATE_ADMINs, and a bank maker and signer who are different people.
+3. All admins are created in one transaction; one failure (e.g., non-unique email) → all are rolled back and the violations are returned.
 4. `IdentityCreated` is emitted per admin; Authentication sends each an initial password.
-5. Onboarding can only be done once per corporate; further admins are added through `CREATE_IDENTITY` by corporate admins or bank-assisted.
+5. `onboarding_id` is the idempotency key: a repeated call after success returns the same `identity_id` values. Refused calls are not stored, so the same `onboarding_id` can be used again once the data is corrected.
+6. Only one onboarding per corporate (`ERR-IDN-008`); further admins are added through `CREATE_IDENTITY` by corporate admins or bank-assisted.
+7. The document number, maker, and signer from Corporate are stored as evidence of approval.
 
 **FR-BANK-002: Bank Realm Management**
 BANK_ADMINISTRATORs are created, changed, suspended, and deactivated through maker-signer by other Bank Administrators. The Minimum Admin Rule applies to the bank realm.
@@ -718,6 +732,7 @@ BANK_ADMINISTRATORs are created, changed, suspended, and deactivated through mak
 - Can only run when the bank realm has fewer than two ACTIVE BANK_ADMINISTRATORs.
 - Creates exactly two BANK_ADMINISTRATORs at once; must cite the written approval numbers of two officers (e.g., CISO and Head of Operations).
 - Emits `BreakGlassBootstrapExecuted` and an alert to the security team.
+- Neither identity has a role yet. The bootstrap continues in Authority with the `bootstrap-bank-roles` command, which gives one person the maker role and the other the signer role (Authority PRD).
 - The full procedure (dual custody, approval storage) is written in the operational runbook.
 
 ## 8.7 Dormancy and Retention
@@ -740,13 +755,13 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 
 | ID | Rule |
 |---|---|
-| BR-IDN-001 | No human-initiated identity change without maker-signer; the only exception is suspension by the Fraud Context |
+| BR-IDN-001 | No human-initiated identity change without maker-signer. Exceptions: suspension by the Fraud Context, and creation of initial corporate admins, whose maker-signer already happened in Corporate (FR-BANK-001) |
 | BR-IDN-002 | A maker cannot sign their own request; the signer must not be the subject of the request |
 | BR-IDN-003 | A target may have only one `PENDING` request |
-| BR-IDN-004 | Signing requires AAL2 and a direct, uncached permission check with Authorization |
+| BR-IDN-004 | Signing requires AAL2 and a direct, uncached permission check with Authority |
 | BR-IDN-005 | Principal type, realm, corporate, and username are immutable; a username is never reused in the same realm |
 | BR-IDN-006 | A CORPORATE_ADMIN may not perform cash management transactions |
-| BR-IDN-007 | Every realm has at least two ACTIVE admins, except as a result of bank-assisted actions, Fraud, dormancy, or corporate closure |
+| BR-IDN-007 | Every realm has at least two ACTIVE admins, including at least one maker and one signer (FR-LIFE-005), except as a result of bank-assisted actions, Fraud, dormancy, or corporate closure |
 | BR-IDN-008 | Reactivation from a `FRAUD` suspension only by Bank Administrators |
 | BR-IDN-009 | Email and mobile are globally unique among ACTIVE/SUSPENDED identities, with no exception for the same person; shared emails are not allowed; contacts are released when the identity is deactivated |
 | BR-IDN-010 | Only `VERIFIED` contacts are used for OTP; new contacts are verified by their owner in an authenticated session |
@@ -776,7 +791,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 - Signing one's own request is rejected (`ERR-CR-002`)
 - Signing a request whose subject is oneself is rejected (`ERR-CR-003`)
 - A token without MFA (AAL1) is asked to step up (`ERR-CR-009`)
-- A signer right just revoked in Authorization immediately causes signing to be rejected
+- A signer right just revoked in Authority immediately causes signing to be rejected
 - After signing, the new user receives an initial password by email
 
 ## US-003: Rejecting or Cancelling a Request
@@ -796,6 +811,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 - The username cannot be used again in the same corporate
 - Their email and mobile can be used for another identity
 - Deactivating an admin that would leave fewer than two active admins is rejected (`ERR-IDN-006`)
+- Deactivating the only active maker or signer is also rejected (`ERR-IDN-006`)
 
 ## US-005: Changing a Mobile Number
 **As a** corporate user, **I want** my new mobile number to be used for OTP, **so that** I can still log in after changing numbers.
@@ -821,7 +837,6 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 **As a** corporate admin, **I want** to register our ERP system as an API client, **so that** the ERP can call the Public API.
 
 **Acceptance Criteria:**
-- A corporate without the API product license is rejected (`ERR-CR-011`)
 - The technical owner must be an active user in the same corporate
 - After signing, a `client_id` is issued and visible in the API client list
 - A changed CIDR list applies from the next token issuance
@@ -830,11 +845,13 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 **As a** Bank Administrator, **I want** to register a new corporate's initial admins, **so that** the corporate can manage its own users.
 
 **Acceptance Criteria:**
-- Onboarding with fewer than two admins is rejected
-- A corporate not yet registered in the Corporate Context is rejected
+- Onboarding is submitted and signed in Corporate; Identity receives `CreateInitialAdmins`
+- A call with fewer than two admins is rejected
+- A corporate that is not projected yet results in `CORPORATE_NOT_PROJECTED` and can be retried
 - All admins are created together or not at all
 - Each admin receives their own initial password
 - A second onboarding for the same corporate is rejected
+- A repeated call with the same `onboarding_id` does not create the admins twice
 
 ## US-009: Bank Assistance
 **As a** Bank Administrator, **I want** to reset a corporate's admins on the basis of an official letter, **so that** a corporate that has lost its admins can operate again.
@@ -895,8 +912,7 @@ Follows §2 of the Platform Conventions: Hexagonal Architecture (Ports and Adapt
 │  ┌──────────────┐                     │                            │
 │  │  Repository  │◀───────────────────┘                            │
 │  │  (Outbound)  │                                                  │
-│  │ - PostgreSQL │  - Authorization client (gRPC)                   │
-│  │ - Redis      │  - Product Licensing client (gRPC)               │
+│  │ - PostgreSQL │  - Authority client (gRPC)                       │
 │  │ - Kafka      │  - Notification client (gRPC)                    │
 │  │ - Vault      │                                                  │
 │  └──────────────┘                                                  │
@@ -935,9 +951,11 @@ Transport, contract, and port rules follow §4 of the Platform Conventions:
 | `ResolveIdentity`, `ResolveClient` | gRPC `InternalIdentityService` | Authentication |
 | `GetContactPoints` | gRPC `InternalIdentityService` | Notification, Authentication |
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
-| `CheckPermission`, `HasProduct`, `SendSecureMessage` | Outbound gRPC | Identity as client |
+| `ValidateInitialAdmins`, `CreateInitialAdmins` | gRPC `InternalIdentityService` | Corporate |
+| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow |
+| `CheckPermission`, `CheckAdminRemoval`, `ListCorporates`, `SendSecureMessage` | Outbound gRPC | Identity as client |
 
-- The REST port is only for Kong; the gRPC port is only for Authentication, Notification, and Fraud/Risk. Callers per RPC: `ResolveIdentity`/`ResolveClient` only Authentication; `GetContactPoints` only Notification and Authentication; `SuspendIdentity` only Fraud/Risk. This is a design rule (§5.2 of the Platform Conventions); Docker Compose has no network enforcement, so any container on the internal network can technically call any RPC.
+- The REST port is only for Kong; the gRPC port is only for Authentication, Notification, Corporate, Workflow, and Fraud/Risk. Callers per RPC: `ResolveIdentity`/`ResolveClient` only Authentication; `GetContactPoints` only Notification and Authentication; `SuspendIdentity` only Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` only Corporate; `ValidateIdentities` only Workflow. This is a design rule (§5.2 of the Platform Conventions); Docker Compose has no network enforcement, so any container on the internal network can technically call any RPC.
 - The REST caller's identity comes from the `X-Authenticated-User` header forwarded by the API Gateway (§6 of the Platform Conventions); Identity rejects requests without a valid header.
 - Error handling, code parity, and observability follow §8 of the Platform Conventions.
 
@@ -956,7 +974,7 @@ The response contract follows §7 of the Platform Conventions, with the `/api/v1
 | `ERR-IDN-003` | Email already used by another active identity |
 | `ERR-IDN-004` | Mobile number already used by another active identity |
 | `ERR-IDN-005` | Invalid status transition |
-| `ERR-IDN-006` | Violates the Minimum Admin Rule |
+| `ERR-IDN-006` | Violates the Minimum Admin Rule, or the target is the last active maker/signer |
 | `ERR-IDN-007` | Corporate not active or not registered |
 | `ERR-IDN-008` | Corporate already onboarded |
 | `ERR-CR-001` | Request not found |
@@ -969,7 +987,6 @@ The response contract follows §7 of the Platform Conventions, with the `/api/v1
 | `ERR-CR-008` | Permission check unavailable; try again |
 | `ERR-CR-009` | MFA (AAL2) required for this action |
 | `ERR-CR-010` | Bank-assisted requires a request letter number |
-| `ERR-CR-011` | Corporate does not hold the API product license |
 | `ERR-CR-012` | Target still has a request awaiting signature |
 | `ERR-CONTACT-001` | Wrong verification code |
 | `ERR-CONTACT-002` | Verification code expired or voided |
@@ -1024,7 +1041,7 @@ Request detail with `payload_before`, `payload_after`, `payload_digest`, maker, 
 ### POST /api/v1/identity/change-requests/{request_id}/sign
 **Request:** `{ "payload_digest": "sha256:9f2c…" }` — the digest from the request detail shown to the signer (§16.6); mismatch → `ERR-CR-005`.
 **Response 200:** `data` contains `request_id`, `status` (`SIGNED`), and `identity_id` (for identity or API client creation), plus `client_id` for API clients.
-**Response 200 (error):** `ERR-CR-002..009`, `ERR-CR-011`, `ERR-IDN-002..007`.
+**Response 200 (error):** `ERR-CR-002..009`, `ERR-IDN-002..007`.
 
 ### POST /api/v1/identity/change-requests/{request_id}/reject
 **Request:** `{ "reason": "Wrong position data" }`
@@ -1063,8 +1080,7 @@ Lists BANK_ADMINISTRATORs.
 ### POST /api/v1/identity/admin/change-requests
 Same as §11.2, plus:
 - `corporate_id` is required for corporate targets;
-- `bank_assisted` (`"true"`) and `request_letter_ref` are required for changes to corporate identities;
-- `request_type` `ONBOARD_CORPORATE` with `payload.admins` (at least two) and `payload.onboarding_document_ref`.
+- `bank_assisted` (`"true"`) and `request_letter_ref` are required for changes to corporate identities.
 
 ### POST /api/v1/identity/admin/change-requests/{request_id}/sign | /reject | /cancel
 Same as §11.2.
@@ -1077,6 +1093,9 @@ Same as §11.2.
 | `ResolveClient` | Authentication | `client_id` | `identity_id`, `corporate_id`, `effective_status`, `ip_allowlist`; or `NOT_FOUND` |
 | `GetContactPoints` | Notification, Authentication | `identity_id`, `purpose` | list of `contact_type`, `value`, `status` |
 | `SuspendIdentity` | Fraud/Risk | `identity_id`, `case_ref`, `note` | `identity_id`, `status`, `status_reason` |
+| `ValidateInitialAdmins` | Corporate | `company_code`, `admins[]` (`ref`, username, profile, email, mobile) | `violations[]` (`ref`, `field`, `reason`) |
+| `CreateInitialAdmins` | Corporate | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; or `violations[]`, `CORPORATE_NOT_PROJECTED` (retryable), `ERR-IDN-007`, `ERR-IDN-008` |
+| `ValidateIdentities` | Workflow | `identity_ids[]` | per identity: `principal_type`, `corporate_id`, `effective_status`; or `NOT_FOUND` |
 
 ---
 
@@ -1100,7 +1119,7 @@ CREATE TABLE corporate_projection (
     status              VARCHAR(16) NOT NULL,          -- ACTIVE / SUSPENDED / CLOSED
     required_signers    INT NOT NULL DEFAULT 1,        -- always 1 in Phase 1 (FR-CR-007)
     dormancy_days       INT NOT NULL DEFAULT 90,
-    onboarded_at        TIMESTAMPTZ,                   -- set when ONBOARD_CORPORATE is signed
+    onboarded_at        TIMESTAMPTZ,                   -- set when CreateInitialAdmins succeeds
     source_version      BIGINT NOT NULL,               -- version of the last applied Corporate event
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -1120,7 +1139,7 @@ CREATE TABLE identities (
     status_changed_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     version             BIGINT NOT NULL DEFAULT 1,
     last_login_at       TIMESTAMPTZ,
-    created_by_request  UUID,                          -- NULL for break-glass
+    created_by_request  UUID,                          -- NULL for break-glass and initial corporate admins
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deactivated_at      TIMESTAMPTZ,
     anonymized_at       TIMESTAMPTZ,
@@ -1143,8 +1162,8 @@ CREATE TABLE identity_status_history (
     from_status     VARCHAR(16),
     to_status       VARCHAR(16) NOT NULL,
     reason          VARCHAR(16),
-    source          VARCHAR(32) NOT NULL,              -- CHANGE_REQUEST / FRAUD / DORMANCY / CORPORATE_EVENT / BREAK_GLASS
-    source_ref      VARCHAR(128),                      -- request_id, case_ref, or event_id
+    source          VARCHAR(32) NOT NULL,              -- CHANGE_REQUEST / FRAUD / DORMANCY / CORPORATE_EVENT / BREAK_GLASS / ONBOARDING
+    source_ref      VARCHAR(128),                      -- request_id, case_ref, onboarding_id, or event_id
     changed_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_status_history_identity ON identity_status_history(identity_id, changed_at DESC);
@@ -1227,7 +1246,7 @@ CREATE TABLE change_requests (
     realm               VARCHAR(16) NOT NULL,
     corporate_id        UUID REFERENCES corporate_projection(corporate_id),
     target_identity_id  UUID REFERENCES identities(id),   -- NULL for creation
-    lock_key            VARCHAR(160) NOT NULL,             -- identity_id, proposed realm+username, or corporate_id (onboarding)
+    lock_key            VARCHAR(160) NOT NULL,             -- identity_id or proposed realm+username
     target_version      BIGINT,
     payload_before_enc  BYTEA,
     payload_after_enc   BYTEA NOT NULL,
@@ -1251,6 +1270,23 @@ CREATE UNIQUE INDEX uq_change_requests_pending_lock ON change_requests(lock_key)
 CREATE INDEX idx_change_requests_corp_status ON change_requests(corporate_id, status, submitted_at DESC);
 CREATE INDEX idx_change_requests_expiry ON change_requests(expires_at) WHERE status = 'PENDING';
 ```
+
+### corporate_onboardings
+
+```sql
+CREATE TABLE corporate_onboardings (
+    onboarding_id       UUID PRIMARY KEY,                  -- idempotency key from Corporate
+    corporate_id        UUID NOT NULL UNIQUE REFERENCES corporate_projection(corporate_id),
+    result              JSONB NOT NULL,                    -- ref → identity_id
+    reference_document  VARCHAR(128) NOT NULL,
+    maker_identity_id   UUID NOT NULL REFERENCES identities(id),
+    signer_identity_id  UUID NOT NULL REFERENCES identities(id),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (maker_identity_id <> signer_identity_id)
+);
+```
+
+A row is written only when all admins are created, in the same transaction.
 
 ### username_tombstones
 
@@ -1295,7 +1331,7 @@ The envelope follows §9.5 of the Platform Conventions, with `event_type` prefix
   "request_id": "cr_01JF…",
   "request_type": "CREATE_IDENTITY",
   "realm": "CORPORATE",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "target_identity_id": null,
   "maker_identity_id": "identity_01H9…",
   "bank_assisted": false,
@@ -1314,7 +1350,7 @@ The envelope follows §9.5 of the Platform Conventions, with `event_type` prefix
 {
   "request_id": "cr_01JF…",
   "request_type": "DEACTIVATE_IDENTITY",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "target_identity_id": "identity_01H9…",
   "maker_identity_id": "identity_01H7…",
   "signer_identity_id": "identity_01H8…",
@@ -1328,14 +1364,14 @@ The envelope follows §9.5 of the Platform Conventions, with `event_type` prefix
 ## 13.3 IdentityCreated
 **Business Meaning:** A new principal exists on the platform.
 **Producer:** Identity
-**Consumers:** Authentication (initial password or `client_secret` generation), Authorization (role assignment), Audit
+**Consumers:** Authentication (initial password or `client_secret` generation), Authority (role assignment), Audit
 
 ```json
 {
   "identity_id": "identity_01H9…",
   "principal_type": "CORPORATE_USER",
   "realm": "CORPORATE",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "username": "budi.santoso",
   "client_id": null,
   "request_id": "cr_01JF…",
@@ -1370,13 +1406,13 @@ Payload: `identity_id`, `changed_fields`, `request_id`, maker, signer.
 ## 13.6 IdentitySuspended
 **Business Meaning:** The identity temporarily may not be authenticated.
 **Producer:** Identity
-**Consumers:** Authentication (force logout, refresh token revocation, cache invalidation), Authorization, Notification, Audit
+**Consumers:** Authentication (force logout, refresh token revocation, cache invalidation), Authority, Notification, Audit
 
 ```json
 {
   "identity_id": "identity_01H9…",
   "principal_type": "CORPORATE_USER",
-  "corporate_id": "corp_abc123…",
+  "corporate_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
   "reason": "FRAUD",
   "source": "FRAUD",
   "source_ref": "case_7781",
@@ -1393,13 +1429,13 @@ Payload: `identity_id`, `previous_reason`, `request_id`, maker, signer, `bank_as
 ## 13.8 IdentityDeactivated
 **Business Meaning:** The identity has permanently ended.
 **Producer:** Identity
-**Consumers:** Authentication (revocation of sessions, tokens, credentials, MFA factors), Authorization (role cleanup), Audit
+**Consumers:** Authentication (revocation of sessions, tokens, credentials, MFA factors), Authority (role cleanup), Audit
 Payload: `identity_id`, `principal_type`, `corporate_id`, `source` (`CHANGE_REQUEST`/`CORPORATE_EVENT`), `source_ref`.
 
 ## 13.9 IdentityAnonymized
 **Business Meaning:** The identity's personal data has been removed after the retention period.
 **Producer:** Identity
-**Consumers:** Authorization, Audit, other contexts keeping a display copy of the name
+**Consumers:** Authority, Audit, other contexts keeping a display copy of the name
 Payload: `identity_id`, `occurred_at`.
 
 ## 13.10 CorporateIdentitiesSuspended / CorporateIdentitiesReactivated
@@ -1455,7 +1491,7 @@ Payload: `created_identity_ids`, `approval_refs`, `operator`, `host`.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Active : CREATE_IDENTITY / CREATE_API_CLIENT / ONBOARD_CORPORATE signed; or break-glass
+    [*] --> Active : CREATE_IDENTITY / CREATE_API_CLIENT signed, CreateInitialAdmins, or break-glass
 
     Active --> Suspended : SUSPEND_IDENTITY signed (ADMIN)
     Active --> Suspended : Fraud command (FRAUD)
@@ -1527,40 +1563,36 @@ stateDiagram-v2
 
 # 15. Sequence Diagrams
 
-## 15.1 Corporate Onboarding by the Bank
+## 15.1 Creating Initial Corporate Admins
 
 ```mermaid
 sequenceDiagram
-    participant BM as Bank Maker
-    participant BS as Bank Signer
-    participant GW as Internal API Gateway
+    participant CO as Corporate (onboarding worker)
     participant ID as Identity Service
-    participant AZ as Authorization
     participant KB as Kafka
     participant AS as Auth Service
     participant NF as Notification
 
-    BM->>GW: POST /identity/admin/change-requests (ONBOARD_CORPORATE, admins[2+])
-    GW->>ID: Forward (verified claims)
-    ID->>AZ: CheckPermission(maker, identity.request.submit)
-    AZ-->>ID: ALLOW
-    ID->>ID: Validate corporate ACTIVE & not onboarded, username/email/mobile uniqueness
-    ID->>KB: ChangeRequestSubmitted (outbox)
-    ID-->>BM: 200 (request_id, PENDING)
-
-    BS->>GW: POST /identity/admin/change-requests/{id}/sign [AAL2]
-    GW->>ID: Forward
-    ID->>AZ: CheckPermission(signer, identity.request.sign)
-    AZ-->>ID: ALLOW
-    ID->>ID: Maker-signer policy; lock corporate projection; re-check invariants
-    ID->>ID: Create all CORPORATE_ADMINs (one transaction); set onboarded_at
-    ID->>KB: ChangeRequestSigned + IdentityCreated × N (outbox)
-    ID-->>BS: 200 (SIGNED)
-    KB->>AS: IdentityCreated
-    AS->>AS: Generate initial password
-    AS->>NF: SendSecureMessage (gRPC, initial password to email)
-    NF->>NF: Send email to each admin
+    Note over CO: Onboarding already signed in Corporate
+    CO->>ID: CreateInitialAdmins(onboarding_id, corporate_id, admins[2+]) [gRPC]
+    alt onboarding_id already succeeded
+        ID-->>CO: Stored ref → identity_id
+    else Corporate not projected yet
+        ID-->>CO: CORPORATE_NOT_PROJECTED (retry)
+    else Violations found
+        ID-->>CO: violations[], no admin created
+    else Valid
+        ID->>ID: Lock corporate projection, create all CORPORATE_ADMINs (one transaction), set onboarded_at
+        ID->>KB: IdentityCreated × N (outbox)
+        ID-->>CO: ref → identity_id
+        KB->>AS: IdentityCreated
+        AS->>AS: Generate initial password
+        AS->>NF: SendSecureMessage (gRPC, initial password to email)
+        NF->>NF: Send email to each admin
+    end
 ```
+
+Corporate then assigns the initial roles through Authority (Corporate PRD §15.3).
 
 ## 15.2 Adding a Corporate User (Maker-Signer)
 
@@ -1569,7 +1601,7 @@ sequenceDiagram
     participant MK as Admin Maker
     participant SG as Admin Signer
     participant ID as Identity Service
-    participant AZ as Authorization
+    participant AZ as Authority
     participant KB as Kafka
     participant AS as Auth Service
     participant NF as Notification
@@ -1577,7 +1609,7 @@ sequenceDiagram
     MK->>ID: POST /identity/change-requests (CREATE_IDENTITY)
     ID->>AZ: CheckPermission(maker, submit)
     AZ-->>ID: ALLOW
-    ID->>ID: Validate; check pending request lock (realm+username)
+    ID->>ID: Validate, check pending request lock (realm+username)
     ID->>KB: ChangeRequestSubmitted
     ID-->>MK: 200 (PENDING)
     KB->>NF: Notify prospective signers
@@ -1638,7 +1670,7 @@ sequenceDiagram
 
     MK->>ID: CHANGE_CONTACT (new mobile)
     SG->>ID: sign [AAL2]
-    ID->>ID: New contact UNVERIFIED; old contact stays VERIFIED
+    ID->>ID: New contact UNVERIFIED, old contact stays VERIFIED
     ID->>NF: SendSecureMessage (6-digit code to new mobile)
     ID->>KB: ContactChangeRequested
     KB->>NF: Notice to old mobile
@@ -1647,12 +1679,12 @@ sequenceDiagram
     AS-->>U: AAL2 token
     U->>ID: POST /identity/me/contacts/verify (code)
     alt code correct & not expired
-        ID->>ID: New VERIFIED; old SUPERSEDED
+        ID->>ID: New VERIFIED, old SUPERSEDED
         ID->>KB: ContactVerified
         KB->>AS: Contact cache invalidation
         ID-->>U: 200 (VERIFIED)
     else wrong
-        ID-->>U: 200 (ERR-CONTACT-001); attempts +1
+        ID-->>U: 200 (ERR-CONTACT-001), attempts +1
     end
 ```
 
@@ -1671,7 +1703,7 @@ sequenceDiagram
     ID-->>AS: ACTIVE
     AS-->>U: Password change required
     AS->>KB: LoginSucceeded
-    KB->>ID: First login → email VERIFIED; last_login_at set
+    KB->>ID: First login → email VERIFIED, last_login_at set
     U->>AS: Change password
     U->>ID: Request mobile verification (contacts/resend)
     ID->>NF: SendSecureMessage (code to mobile)
@@ -1688,15 +1720,17 @@ sequenceDiagram
     participant ID as Identity Service
     participant KB as Kafka
     participant AS as Auth Service
-    participant AZ as Authorization
+    participant AZ as Authority
 
     SG->>ID: sign DEACTIVATE_IDENTITY [AAL2]
     ID->>ID: Check Minimum Admin Rule (if target is an admin)
-    ID->>ID: Status DEACTIVATED; contacts RELEASED; other PENDING requests → STALE
+    ID->>AZ: CheckAdminRemoval(target) (if target is an admin)
+    AZ-->>ID: Allowed, or LAST_MAKER / LAST_SIGNER
+    ID->>ID: Status DEACTIVATED, contacts RELEASED, other PENDING requests → STALE
     ID->>KB: ChangeRequestSigned + IdentityDeactivated
     ID-->>SG: 200 (SIGNED)
     KB->>AS: IdentityDeactivated
-    AS->>AS: Revoke sessions, refresh tokens, credentials, MFA factors; invalidate cache
+    AS->>AS: Revoke sessions, refresh tokens, credentials, MFA factors, invalidate cache
     KB->>AZ: IdentityDeactivated → clean up roles
 ```
 
@@ -1710,7 +1744,7 @@ sequenceDiagram
     participant AS as Auth Service
 
     FR->>ID: SuspendIdentity(identity_id, case_ref) [gRPC]
-    ID->>ID: Status SUSPENDED (FRAUD); version +1
+    ID->>ID: Status SUSPENDED (FRAUD), version +1
     ID->>KB: IdentitySuspended
     ID-->>FR: SUSPENDED
     KB->>AS: Force logout + cache invalidation
@@ -1746,11 +1780,11 @@ sequenceDiagram
     KB->>ID: Consume (idempotent, check source_version)
     ID->>ID: Corporate projection → SUSPENDED
     ID->>KB: CorporateIdentitiesSuspended (key corporate_id)
-    KB->>AS: Force logout all the corporate's identities; invalidate cache
+    KB->>AS: Force logout all the corporate's identities, invalidate cache
 
     CO->>KB: CorporateClosed
     KB->>ID: Consume
-    ID->>ID: Projection → CLOSED; deactivate all identities (in batches)
+    ID->>ID: Projection → CLOSED, deactivate all identities (in batches)
     ID->>KB: IdentityDeactivated × N
 ```
 
@@ -1796,13 +1830,13 @@ sequenceDiagram
 - Every human-initiated identity change requires two different people (BR-IDN-001, BR-IDN-002); there is no corporate "super admin" role that can bypass it.
 - The signer must not be the subject of the request, so an admin cannot approve a change about themselves.
 - A CORPORATE_ADMIN cannot transact (BR-IDN-006) and their contacts cannot be used for a CORPORATE_USER identity (BR-IDN-009), so user managers and transaction performers are always distinguishable.
-- The only paths without maker-signer are Fraud suspension (which only narrows access) and break-glass (only when the bank realm cannot function).
+- Only three paths in Identity have no maker-signer: Fraud suspension (which only narrows access), break-glass (only when the bank realm cannot function), and initial corporate admins (their maker-signer already happened in Corporate).
 
 ## 16.3 Caller Authentication and Authorization
 
 - **REST:** only from the public/internal API Gateways (§5 of the Platform Conventions). The caller's identity comes from the `X-Authenticated-User` header (§6 of the Platform Conventions): `identity_id`, `corporate_id`, `aud`, `aal`. `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
-- **gRPC:** callers per RPC (§10.5), as a design rule without network enforcement. `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication.
-- **Action authorization:** `CheckPermission` with Authorization to submit, sign, reject, and reveal ID numbers. Fail secure when Authorization is unavailable.
+- **gRPC:** callers per RPC (§10.5), as a design rule without network enforcement. `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` only from Corporate; `ValidateIdentities` only from Workflow.
+- **Action authorization:** `CheckPermission` with Authority to submit, sign, reject, and reveal ID numbers. Fail secure when Authority is unavailable.
 - **Caller status:** a caller whose identity is no longer ACTIVE is rejected even if their token is still valid, because Identity checks the caller's status in its own database on every write action.
 
 ## 16.4 Personal Data Protection
@@ -1862,7 +1896,7 @@ Counters are kept in Redis; if Redis is unavailable, contact verification and `r
 | Decision | Choice | Rationale | Trade-off |
 |---|---|---|---|
 | Dual control | Maker-signer in Identity for all changes | No identity change by one person | Changes need two admins; small corporates depend on bank assistance |
-| Signer authorization | Synchronous, uncached `CheckPermission` | Revocation of rights takes effect immediately | Dependency on Authorization for maker-signer actions |
+| Signer authorization | Synchronous, uncached `CheckPermission` | Revocation of rights takes effect immediately | Dependency on Authority for maker-signer actions |
 | Signing assurance level | AAL2 required | A leaked admin password is not enough to sign | MFA step-up adds a step |
 | Contact change | Verification by the owner in an authenticated session | Closes the maker-signer collusion scenario | A user who lost the old mobile needs bank assistance |
 | Personal data | Column encryption + HMAC blind index | A database dump does not expose personal data | HMAC key rotation complexity |
@@ -1901,11 +1935,11 @@ Counters are kept in Redis; if Redis is unavailable, contact verification and `r
 
 | Unavailable dependency | Impact |
 |---|---|
-| Authorization | Submit/sign/reject rejected with `ERR-CR-008`; resolution and queries keep working |
+| Authority | Submit/sign/reject rejected with `ERR-CR-008`; resolution and queries keep working |
+| Corporate | Daily reconciliation is delayed; the local projection remains in use |
 | Vault | Resolution keeps working; profile display and changes touching encrypted data fail |
 | Notification | Changes are still applied; verification codes can be resent after recovery |
 | Kafka | Events held in the outbox; force logout delayed, bounded by Authentication's cache TTL (5 minutes) |
-| Product Licensing | API client registration rejected; other actions unaffected |
 | Redis | Contact verification and `reveal` rejected; other actions unaffected |
 
 ## 17.4 Security NFRs
@@ -1928,7 +1962,7 @@ Follows §17.4 of the Authentication PRD (TLS 1.3, cert-manager, weekly vulnerab
 | PCI-DSS v4.0 Req 8.2.1 | Unique ID per user | `identity_id`, usernames never reused |
 | PCI-DSS v4.0 Req 8.2.4 | Additions/changes/deletions of IDs are authorized | Maker-signer with a complete trail |
 | PCI-DSS v4.0 Req 8.2.6 | Inactive accounts disabled within 90 days | Dormancy default 90 days (FR-DORM-001) |
-| ISO/IEC 27001:2022 A.5.16, A.5.18 | Identity management and access rights | Identity lifecycle, separate Authorization |
+| ISO/IEC 27001:2022 A.5.16, A.5.18 | Identity management and access rights | Identity lifecycle, separate Authority |
 
 ## 17.6 Observability
 
@@ -1966,7 +2000,7 @@ Follows §17.7 and §17.8 of the Authentication PRD. Identity PostgreSQL backups
 
 **Risk:** Two corporate admins conspire to create fictitious users or change user data.
 **Likelihood:** Low | **Impact:** High
-**Mitigation:** Contact changes still need their owner (BR-IDN-010); notice to the old contact; events to Fraud/Risk; new users still need roles from Authorization, which has its own controls; periodic access review (F-004).
+**Mitigation:** Contact changes still need their owner (BR-IDN-010); notice to the old contact; events to Fraud/Risk; new users still need roles from Authority, which has its own controls; periodic access review (F-004).
 
 ## R-002: Corporate Admin Account Takeover
 
@@ -1984,13 +2018,13 @@ Follows §17.7 and §17.8 of the Authentication PRD. Identity PostgreSQL backups
 
 **Risk:** An Identity outage prevents Authentication from resolving identities.
 **Likelihood:** Low | **Impact:** High
-**Mitigation:** 5-minute cache in Authentication (R-003 of the Authentication PRD); a resolution path with no dependency on Vault, Authorization, or other contexts; 99.99% SLA.
+**Mitigation:** 5-minute cache in Authentication (R-003 of the Authentication PRD); a resolution path with no dependency on Vault, Authority, or other contexts; 99.99% SLA.
 
-## R-005: Authorization Unavailability Halts Maker-Signer
+## R-005: Authority Unavailability Halts Maker-Signer
 
-**Risk:** Admins cannot submit or sign while Authorization is down, including deactivating users who have left.
+**Risk:** Admins cannot submit or sign while Authority is down, including deactivating users who have left.
 **Likelihood:** Low | **Impact:** Medium
-**Mitigation:** Retryable error; alerting; for urgent cases, Fraud/Risk can suspend an identity without going through Authorization.
+**Mitigation:** Retryable error; alerting; for urgent cases, Fraud/Risk can suspend an identity without going through Authority.
 
 ## R-006: Database Leak
 
@@ -2059,6 +2093,7 @@ Support email-based resolution for F-006 of the Authentication PRD; global email
 | Version | Date | Author | Changes |
 |---|---|---|---|
 | 0.1.0 | 2026-12-21 | Platform Architecture Team | Initial draft |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Initial admins are created through `CreateInitialAdmins` from Corporate, replacing `ONBOARD_CORPORATE`; API client license removed; last maker/signer protected through `CheckAdminRemoval`; added `ValidateIdentities`; Authorization renamed to Authority |
 
 **Review Required From:** Security Architecture, Platform Engineering, Compliance (Personal Data Protection), Corporate Banking Operations, QA Lead
 

@@ -1,10 +1,10 @@
 # Product Requirements Document
 ## Workflow Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-25
+**Date:** 2026-12-26
 **Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD)
 
 ---
@@ -299,7 +299,7 @@ The **Workflow Bounded Context** is responsible for:
 
 **Administrative dual control lives in Workflow [C].** Approval and activation must happen in one database transaction. If split into another service, a submission could be marked approved while its version is not yet active.
 
-**Difference from the Identity PRD.** The Identity PRD (§2.4, §5.3, §5.4) names transaction approval and limits as belonging to the Workflow Context. This document narrows that: Workflow owns the approval **policy**, the Transaction Module owns its **execution** [C]. Per-user limits have no owner yet (OQ-05).
+**Difference from the Identity PRD.** The Identity PRD (§2.4, §5.3, §5.4) originally named transaction approval and limits as belonging to the Workflow Context. This document narrows that: Workflow owns the approval **policy**, the Transaction Module owns its **execution** [C]. Corporate limits belong to Corporate and per-user limits to Authority; Identity PRD v0.2.0 has been aligned.
 
 ---
 
@@ -342,13 +342,13 @@ flowchart TB
 
 ### Authority → Workflow
 **Relationship:** Authority is Upstream; Workflow uses an Anti-Corruption Layer (`AuthorityPort`).
-**Synchronous:** `CheckPermission(identity_id, action, corporate_id, attributes)`, the same contract Identity uses (Identity PRD §6.2). The Identity PRD calls this context Authorization; both refer to the same context [A].
+**Synchronous:** `CheckPermission(identity_id, action, corporate_id, attributes)`, the same contract Identity uses (Identity PRD §6.2). Bulk checks use `CheckPermissions` (Authority PRD §11.4).
 **Consistency:** results are not cached, so revoked rights take effect immediately.
 **When Authority is unavailable:** actions are rejected (fail secure) with a retryable error. RPCs for the Transaction Module are unaffected.
 
 ### Identity → Workflow
 **Relationship:** Identity is Upstream; Workflow uses an Anti-Corruption Layer (`IdentityPort`).
-**Synchronous:** validation of a set of `identity_id` values when a draft is validated, submitted, and approved.
+**Synchronous:** `ValidateIdentities` validates a set of `identity_id` values when a draft is validated, submitted, and approved.
 **Asynchronous:** `identity.IdentitySuspended`, `identity.IdentityReactivated`, and `identity.IdentityDeactivated` update the status of assigned users.
 **When Identity is unavailable:** submission and approval are rejected with a retryable error; draft editing continues to work.
 
@@ -369,8 +369,8 @@ flowchart TB
 | Need | Contract owner | Input | Minimum output | Status |
 |---|---|---|---|---|
 | Permission check | Authority | user, action, corporate, attributes | allow / deny | [P] Follows the contract referenced by the Identity PRD |
-| Bulk permission check | Authority | list of users, action, transaction type | allow / deny per user | [P] For warnings only; not yet in any document |
-| Bulk user validation | Identity | list of `identity_id` | `principal_type`, `corporate_id`, effective status per user | [P] **Does not exist yet** in Identity PRD §11.5; its owner must add it |
+| Bulk permission check | Authority | list of users, action, corporate, attributes | allow / deny per user | [P] `CheckPermissions`, Authority PRD §11.4; for warnings only |
+| Bulk user validation | Identity | list of `identity_id` | `principal_type`, `corporate_id`, effective status per user | [P] `ValidateIdentities`, Identity PRD §11.5 |
 | Identity status events | Identity | — | `identity_id`, status | [C] Already in the Identity PRD |
 | Account validation | Account | list of `account_id`, corporate | valid / invalid per account | [F] F-001 |
 
@@ -460,7 +460,7 @@ An approval changes the `AdministrativeApproval` and its subject aggregate in on
 | `VersionNumber` | Increasing number per configuration; gaps are allowed |
 | `ContentDigest` | SHA-256 over the canonical version content (§16.5) |
 
-`ApprovalThreshold` is replaced by `AmountRange`. `ApprovalSequence` is sufficiently represented by the `sequence` attribute. `TransactionLimit` is not adopted: the upper bound of the last rule caps the corporate's amounts, while per-user limits remain OQ-05.
+`ApprovalThreshold` is replaced by `AmountRange`. `ApprovalSequence` is sufficiently represented by the `sequence` attribute. `TransactionLimit` is not adopted: the upper bound of the last rule caps the corporate's amounts, while per-user limits belong to Authority.
 
 ## 7.4 Domain Services
 
@@ -2136,7 +2136,7 @@ Workflow creates no authentication mechanism and stores no permissions. `roles` 
 
 ## 16.4 Separation of Duties
 
-- **Administrative:** submitters and editors cannot approve. Someone who holds both the Corporate Admin and SysAdmin permissions is still subject to this rule.
+- **Administrative:** submitters and editors cannot approve. One person cannot hold both the Corporate Admin and SysAdmin permissions (BR-AZ-017 of the Authority PRD); the check here still runs as a second layer.
 - **Transactional:** a Maker is not a Checker; a Maker is not a Signer on the same transaction.
 - **Between the two:** a `CORPORATE_ADMIN` cannot be given a transactional role, so whoever sets the rules never transacts under them.
 
@@ -2238,10 +2238,10 @@ All figures in this section are **proposed targets [P]**, not SLAs. Final figure
 **Likelihood:** Medium | **Impact:** Low
 **Mitigation:** retryable errors; the transaction path does not depend on either of them through Workflow.
 
-## R-10: Identity Contract Not Yet Available
-**Risk:** bulk user validation is not in the Identity PRD, so implementation is delayed.
-**Likelihood:** High | **Impact:** Medium
-**Mitigation:** agree on the §6.3 contract with the Identity owner before implementation.
+## R-10: Identity Contract Not Yet Built
+**Risk:** `ValidateIdentities` is now in the Identity PRD but has not been built, which can delay the Workflow implementation.
+**Likelihood:** Medium | **Impact:** Medium
+**Mitigation:** build that RPC in Identity before Workflow needs it.
 
 ---
 
@@ -2281,7 +2281,7 @@ Phase 1 already covers amount-based approval, sequential Checker and Signer stag
 
 | ID | Assumption | Consequence if wrong |
 |---|---|---|
-| A-01 | "Authorization" in the Identity PRD is the Authority Module | The relationships in §6 must be remapped |
+| A-01 | Confirmed: "Authorization" in the earlier Identity PRD is the Authority Module; Identity PRD v0.2.0 uses the name Authority | — |
 | A-02 | Identity emits `IdentityDeactivated` for every identity when a corporate is closed | Workflow must subscribe to corporate events |
 | A-03 | Bank Administrators manage definitions through the Bank Administration Portal | The §11.5 endpoints must be adjusted |
 
@@ -2293,7 +2293,7 @@ Phase 1 already covers amount-based approval, sequential Checker and Signer stag
 | OQ-02 | Does one rejection immediately reject the transaction? | Yes (`ANY_REJECT`) |
 | OQ-03 | Is configuration set per currency, or are amounts converted to IDR? | Per currency |
 | OQ-04 | How long may consumers use a cached active version pointer? | At most 60 seconds |
-| OQ-05 | Who owns per-user transaction limits? | Outside Workflow Phase 1 |
+| OQ-05 | Who owns per-user transaction limits? | **Closed:** Authority for per-user limits, Corporate for corporate limits |
 | OQ-06 | May an API client (host-to-host) be a Maker? | Not in Phase 1 |
 | OQ-07 | How long are versions, submissions, and history kept? | Not deleted until decided |
 | OQ-08 | Who owns the official list of transaction type codes? | The Transaction Module |
@@ -2308,6 +2308,7 @@ Phase 1 already covers amount-based approval, sequential Checker and Signer stag
 | Version | Date | Author | Changes |
 |---|---|---|---|
 | 0.1.0 | 2026-12-25 | Platform Architecture Team | Initial draft |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Closed OQ-05; referenced `CheckPermissions` and `ValidateIdentities`; aligned §16.4 with role separation in Authority |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

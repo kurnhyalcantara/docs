@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Product License Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.3.0
+**Document Version:** 0.4.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -1935,12 +1935,14 @@ All items belong to the Product License bounded context.
 
 ## 20.4 Changes Needed in Other PRDs
 
-| PRD | Section | Change |
-|---|---|---|
-| Authentication | §6.2, FR-MFA-005 | State that the premium factor is FIDO2, checked through `CheckEntitlement` at registration, and not applicable to Bank Administrators |
-| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Remove the `HasProduct` check, `ProductLicensingPort`, and `ERR-CR-011`; API client registration no longer needs a license (D-04) |
-| Corporate | D-10 | Already closed in v0.3.0: initial products are not part of onboarding |
-| Authority | §11.1 | The `license.*` permissions are added to the role catalog (v0.3.0) |
+All of the following changes were applied on 2026-12-26.
+
+| PRD | Section | Change | Applied in |
+|---|---|---|---|
+| Authentication | §6.2, FR-MFA-005 | State that the premium factor is FIDO2, checked through `CheckEntitlement` at registration, and not applicable to Bank Administrators | v1.1.0 |
+| Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Remove the `HasProduct` check, `ProductLicensingPort`, and `ERR-CR-011`; API client registration no longer needs a license (D-04) | v0.2.0 |
+| Corporate | D-10 | Already closed in v0.3.0: initial products are not part of onboarding | v0.3.0 |
+| Authority | §11.1 | The `license.*` permissions are added to the role catalog (v0.3.0) | v0.3.0 |
 
 ---
 
@@ -1951,6 +1953,7 @@ All items belong to the Product License bounded context.
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the three MVP products; removed the API and premium MFA products with `HasProduct`; decided on no grace period and no initial products in onboarding |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Restored Premium MFA (security key/FIDO2) as a product for now, checked through `CheckEntitlement` |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | The changes in the Authentication and Identity PRDs have been applied |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

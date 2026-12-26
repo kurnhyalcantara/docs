@@ -1,10 +1,10 @@
 # Backend Platform Conventions
 ## Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-23
+**Date:** 2026-12-26
 **Related Documents:** `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD)
 
 ---
@@ -166,7 +166,7 @@ A BFF is an OAuth confidential client: it runs on a server, so it can hold a sec
 The API Gateway (Kong) validates the Access Token on every request (JWT verification and the `jti` revocation list, or introspection; see Authentication PRD FR-TOKEN-002, FR-TOKEN-005, FR-TOKEN-006), then forwards its claims to the services behind it in a single `X-Authenticated-User` header containing JSON. This header is the source of user identity for domain services: services do not verify JWTs themselves (Authentication PRD §16.3) and do not call Authentication to fetch session context.
 
 ```
-X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
 ```
 
 | Field | Source claim | Notes |
@@ -178,7 +178,7 @@ X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_a
 | `aud` | `aud` | String array; the token audience, used to restrict endpoints per portal |
 | `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
 | `amr` | `amr` | String array, RFC 8176 values (Authentication PRD FR-TOKEN-001) |
-| `roles` | `roles` | String array; the user's roles from Authorization. Empty (`[]`) when there are none |
+| `roles` | `roles` | String array; the user's roles from Authority. Empty (`[]`) when there are none |
 
 All values are strings (except `aud`, `amr`, and `roles`, string arrays), following the §7 contract convention. Empty fields are set to `""` (or `[]` for arrays), not omitted.
 

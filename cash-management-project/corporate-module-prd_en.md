@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Corporate Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.3.0
+**Document Version:** 0.4.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -299,7 +299,7 @@ flowchart TB
 
 ### Identity → Corporate (initial admins)
 **Relationship:** Customer/Supplier, Identity is Upstream; Corporate uses an Anti-Corruption Layer (`IdentityPort`).
-**Synchronous [P]:** `ValidateInitialAdmins`, `CreateInitialAdmins`. Neither exists in the Identity PRD yet (§20.4).
+**Synchronous [P]:** `ValidateInitialAdmins`, `CreateInitialAdmins`. Their contracts are in §11.5 of the Identity PRD.
 **Why not an event:** admin names, emails, and phone numbers must not be on Kafka, and Corporate needs an accepted or rejected answer.
 
 ### Authority → Corporate
@@ -1650,8 +1650,8 @@ Amounts are sent as decimal strings. New callers, such as Product License, are a
 |---|---|---|---|---|
 | `CheckPermission` | Authority | `identity_id`, `action`, `corporate_id`, `attributes` | allow / deny | [C] |
 | `AssignInitialRoles` | Authority | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | success, safe to repeat; `IDENTITY_NOT_PROJECTED` is retryable | [P], Authority PRD |
-| `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], §20.4 |
-| `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` is retryable | [P], §20.4 |
+| `ValidateInitialAdmins` | Identity | `company_code`, `admins[]` | `violations[]` | [P], Identity PRD §11.5 |
+| `CreateInitialAdmins` | Identity | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; `CORPORATE_NOT_PROJECTED` is retryable | [P], Identity PRD §11.5 |
 
 `ValidateInitialAdmins` is only an early check and does not reserve usernames or emails. The final decision is still made by `CreateInitialAdmins`.
 
@@ -2380,7 +2380,7 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 | R-02 | Technical | Onboarding stuck between modules | Medium | Medium | Stored progress, idempotent retries, and alerts | Platform Engineering |
 | R-03 | Security | Onboarding RPCs bypass dual control in Identity | High | Low | Restricted caller, once per corporate, maker and signer passed on for audit | Security Architecture |
 | R-04 | Data consistency | Corporate status differs in other modules | High | Low | Full payloads, `source_version`, and daily reconciliation | Platform Engineering |
-| R-05 | Integration | The Identity and Authority PRDs lack the required RPCs | High | High | Agree on §20.4 before implementation | Chief Architect |
+| R-05 | Integration | The Identity and Authority RPCs are specified but not built yet | High | Medium | Build those RPCs before onboarding is tested end to end | Chief Architect |
 | R-06 | Operational | Limits not set, so a new corporate's transactions are refused | Medium | Medium | A `NO_LIMITS` warning when the registration is reviewed | Corporate Banking Operations |
 | R-07 | Security | Two insiders collude | High | Low | History and events to Audit; residual risk accepted | CISO |
 | R-08 | Operational | Urgent suspension delayed while waiting for a signer | High | Medium | Decide OQ-05; meanwhile Fraud suspends identities one by one | Fraud, Corporate Banking Operations |
@@ -2432,7 +2432,7 @@ All items belong to the Corporate bounded context.
 
 | ID | Assumption | Consequence if wrong |
 |---|---|---|
-| A-01 | "Authorization" in the Identity PRD is the Authority Module | The §6 relationships are remapped |
+| A-01 | Confirmed: "Authorization" in the earlier Identity PRD is the Authority Module | — |
 | A-02 | A corporate has one CIF | CIF becomes a list |
 | A-03 | All corporates are Indonesian legal entities with a tax ID (NPWP) | Add legal identifier types |
 
@@ -2452,15 +2452,15 @@ All items belong to the Corporate bounded context.
 
 ## 20.4 Changes Needed in Other PRDs
 
-The other PRDs have not been changed. The following need approval and updates before implementation:
+All of the following changes were applied on 2026-12-26.
 
-| PRD | Section | Change |
-|---|---|---|
-| Identity | FR-BANK-001, `ONBOARD_CORPORATE` | The `ONBOARD_CORPORATE` request is replaced by the `CreateInitialAdmins` RPC from Corporate, because approval has already happened in Corporate |
-| Identity | §6.2, §11 | Add `ValidateInitialAdmins` and `CreateInitialAdmins`; record them as an exception to dual control in Identity |
-| Authentication | §6.2 | Name the MFA policy RPC: `GetMfaPolicy` |
-| Workflow | OQ-05 | Record that corporate limits belong to Corporate; per-user limits are answered by the Authority PRD |
-| Platform Conventions | §6 | The `corporate_id` example in the header uses a `corp_` prefix, while the DDL uses UUIDs; align the format |
+| PRD | Section | Change | Applied in |
+|---|---|---|---|
+| Identity | FR-BANK-001, `ONBOARD_CORPORATE` | The `ONBOARD_CORPORATE` request is replaced by the `CreateInitialAdmins` RPC from Corporate, because approval has already happened in Corporate | v0.2.0 |
+| Identity | §6.2, §11 | Add `ValidateInitialAdmins` and `CreateInitialAdmins`; record them as an exception to dual control in Identity | v0.2.0 |
+| Authentication | §6.2 | Name the MFA policy RPC: `GetMfaPolicy` | v1.1.0 |
+| Workflow | OQ-05 | Record that corporate limits belong to Corporate; per-user limits are answered by the Authority PRD | v0.2.0 |
+| Platform Conventions | §6 | The `corporate_id` example in the header uses a `corp_` prefix, while the DDL uses UUIDs; align the format | v0.2.0 |
 
 ---
 
@@ -2471,6 +2471,7 @@ The other PRDs have not been changed. The following need approval and updates be
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Draft saving (FR-CHG-007); Authority consumes status events |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Confirmed that product licensing is not part of onboarding (D-10) |
+| 0.4.0 | 2026-12-26 | Platform Architecture Team | The changes in the Identity, Authentication, Workflow, and Platform Conventions PRDs have been applied |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

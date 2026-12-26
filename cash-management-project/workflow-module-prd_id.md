@@ -1,10 +1,10 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Workflow — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-25
+**Tanggal:** 2026-12-26
 **Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity)
 
 ---
@@ -299,7 +299,7 @@ Untuk mencegah kerancuan, "Maker" dan "Signer" tanpa keterangan selalu berarti p
 
 **Dual control administratif berada di Workflow [C].** Persetujuan dan aktivasi harus terjadi dalam satu transaksi basis data. Bila dipisah ke service lain, pengajuan dapat berstatus disetujui sementara versinya belum aktif.
 
-**Perbedaan dengan PRD Identity.** PRD Identity (§2.4, §5.3, §5.4) menyebut persetujuan transaksi dan limit sebagai milik Workflow Context. Dokumen ini mempersempitnya: Workflow memiliki **kebijakan** persetujuan, Transaction Module memiliki **pelaksanaannya** [C]. Limit per pengguna belum memiliki pemilik (OQ-05).
+**Perbedaan dengan PRD Identity.** PRD Identity (§2.4, §5.3, §5.4) semula menyebut persetujuan transaksi dan limit sebagai milik Workflow Context. Dokumen ini mempersempitnya: Workflow memiliki **kebijakan** persetujuan, Transaction Module memiliki **pelaksanaannya** [C]. Limit korporasi dimiliki Corporate dan limit per pengguna dimiliki Authority; PRD Identity v0.2.0 sudah disesuaikan.
 
 ---
 
@@ -342,13 +342,13 @@ flowchart TB
 
 ### Authority → Workflow
 **Relasi:** Authority sebagai Upstream; Workflow memakai Anti-Corruption Layer (`AuthorityPort`).
-**Sinkron:** `CheckPermission(identity_id, action, corporate_id, attributes)`, kontrak yang sama dengan yang dipakai Identity (§6.2 PRD Identity). PRD Identity menyebut konteks ini Authorization; keduanya merujuk konteks yang sama [A].
+**Sinkron:** `CheckPermission(identity_id, action, corporate_id, attributes)`, kontrak yang sama dengan yang dipakai Identity (§6.2 PRD Identity). Pemeriksaan massal memakai `CheckPermissions` (§11.4 PRD Authority).
 **Konsistensi:** hasil tidak di-cache agar pencabutan hak langsung berlaku.
 **Bila Authority tidak tersedia:** aksi ditolak (fail secure) dengan galat yang dapat dicoba ulang. RPC untuk Transaction Module tidak terpengaruh.
 
 ### Identity → Workflow
 **Relasi:** Identity sebagai Upstream; Workflow memakai Anti-Corruption Layer (`IdentityPort`).
-**Sinkron:** validasi sekumpulan `identity_id` saat draf divalidasi, diajukan, dan disetujui.
+**Sinkron:** `ValidateIdentities` memvalidasi sekumpulan `identity_id` saat draf divalidasi, diajukan, dan disetujui.
 **Asinkron:** `identity.IdentitySuspended`, `identity.IdentityReactivated`, dan `identity.IdentityDeactivated` memperbarui status pengguna yang ditugaskan.
 **Bila Identity tidak tersedia:** pengajuan dan persetujuan ditolak dengan galat yang dapat dicoba ulang; penyuntingan draf tetap berjalan.
 
@@ -369,8 +369,8 @@ flowchart TB
 | Kebutuhan | Pemilik kontrak | Input | Output minimum | Status |
 |---|---|---|---|---|
 | Pemeriksaan izin | Authority | pengguna, aksi, korporasi, atribut | izinkan / tolak | [P] Mengikuti kontrak yang dirujuk PRD Identity |
-| Pemeriksaan izin massal | Authority | daftar pengguna, aksi, tipe transaksi | izinkan / tolak per pengguna | [P] Hanya untuk peringatan; belum ada di dokumen mana pun |
-| Validasi pengguna massal | Identity | daftar `identity_id` | `principal_type`, `corporate_id`, status efektif per pengguna | [P] **Belum ada** di §11.5 PRD Identity; perlu ditambahkan pemiliknya |
+| Pemeriksaan izin massal | Authority | daftar pengguna, aksi, korporasi, atribut | izinkan / tolak per pengguna | [P] `CheckPermissions`, §11.4 PRD Authority; hanya untuk peringatan |
+| Validasi pengguna massal | Identity | daftar `identity_id` | `principal_type`, `corporate_id`, status efektif per pengguna | [P] `ValidateIdentities`, §11.5 PRD Identity |
 | Event status identitas | Identity | — | `identity_id`, status | [C] Sudah ada di PRD Identity |
 | Validasi rekening | Account | daftar `account_id`, korporasi | sah / tidak per rekening | [F] F-001 |
 
@@ -460,7 +460,7 @@ Persetujuan mengubah `AdministrativeApproval` dan aggregate subjeknya dalam satu
 | `VersionNumber` | Bilangan naik per konfigurasi; boleh berlubang |
 | `ContentDigest` | SHA-256 atas isi kanonis versi (§16.5) |
 
-`ApprovalThreshold` digantikan `AmountRange`. `ApprovalSequence` cukup diwakili atribut `sequence`. `TransactionLimit` tidak diadopsi: batas atas aturan terakhir membatasi nominal korporasi, sedangkan limit per pengguna masih OQ-05.
+`ApprovalThreshold` digantikan `AmountRange`. `ApprovalSequence` cukup diwakili atribut `sequence`. `TransactionLimit` tidak diadopsi: batas atas aturan terakhir membatasi nominal korporasi, sedangkan limit per pengguna dimiliki Authority.
 
 ## 7.4 Domain Service
 
@@ -2136,7 +2136,7 @@ Workflow tidak membuat mekanisme autentikasi dan tidak menyimpan permission. `ro
 
 ## 16.4 Separation of Duties
 
-- **Administratif:** pengaju dan penyunting tidak dapat menyetujui. Seseorang yang memiliki izin Corporate Admin dan SysAdmin sekaligus tetap terkena aturan ini.
+- **Administratif:** pengaju dan penyunting tidak dapat menyetujui. Satu orang tidak dapat memegang izin Corporate Admin dan SysAdmin sekaligus (BR-AZ-017 PRD Authority); pemeriksaan di sini tetap dilakukan sebagai lapisan kedua.
 - **Transaksional:** Maker tidak menjadi Checker; Maker tidak menjadi Signer pada transaksi yang sama.
 - **Antara keduanya:** `CORPORATE_ADMIN` tidak dapat diberi peran transaksional, sehingga pengatur aturan tidak pernah menjadi pelaku transaksi.
 
@@ -2238,10 +2238,10 @@ Seluruh angka di bagian ini adalah **target usulan [P]**, bukan SLA. Angka final
 **Kemungkinan:** Sedang | **Dampak:** Rendah
 **Mitigasi:** galat yang dapat dicoba ulang; jalur transaksi tidak bergantung pada keduanya lewat Workflow.
 
-## R-10: Kontrak Identity Belum Tersedia
-**Risiko:** validasi pengguna massal belum ada di PRD Identity sehingga implementasi tertunda.
-**Kemungkinan:** Tinggi | **Dampak:** Sedang
-**Mitigasi:** sepakati kontrak §6.3 dengan pemilik Identity sebelum implementasi.
+## R-10: Kontrak Identity Belum Dibangun
+**Risiko:** `ValidateIdentities` sudah ada di PRD Identity, tetapi belum dibangun, sehingga implementasi Workflow dapat tertunda.
+**Kemungkinan:** Sedang | **Dampak:** Sedang
+**Mitigasi:** bangun RPC itu di Identity sebelum Workflow memerlukannya.
 
 ---
 
@@ -2281,7 +2281,7 @@ Fase 1 sudah mencakup persetujuan berbasis nominal, tahap Checker dan Signer yan
 
 | ID | Asumsi | Akibat bila salah |
 |---|---|---|
-| A-01 | "Authorization" di PRD Identity adalah Authority Module | Relasi di §6 perlu dipetakan ulang |
+| A-01 | Terkonfirmasi: "Authorization" pada PRD Identity sebelumnya adalah Authority Module; PRD Identity v0.2.0 memakai nama Authority | — |
 | A-02 | Identity memancarkan `IdentityDeactivated` untuk setiap identitas saat korporasi ditutup | Workflow perlu berlangganan event korporasi |
 | A-03 | Bank Administrator mengelola definition lewat Bank Administration Portal | Endpoint §11.5 perlu disesuaikan |
 
@@ -2293,7 +2293,7 @@ Fase 1 sudah mencakup persetujuan berbasis nominal, tahap Checker dan Signer yan
 | OQ-02 | Apakah satu penolakan langsung menolak transaksi? | Ya (`ANY_REJECT`) |
 | OQ-03 | Apakah konfigurasi dibuat per mata uang, atau nominal dikonversi ke IDR? | Per mata uang |
 | OQ-04 | Berapa lama konsumen boleh memakai penunjuk versi aktif dari cache? | Paling lama 60 detik |
-| OQ-05 | Siapa pemilik limit transaksi per pengguna? | Di luar Fase 1 Workflow |
+| OQ-05 | Siapa pemilik limit transaksi per pengguna? | **Ditutup:** Authority untuk limit per pengguna, Corporate untuk limit korporasi |
 | OQ-06 | Bolehkah API client (host-to-host) menjadi Maker? | Tidak pada Fase 1 |
 | OQ-07 | Berapa lama versi, pengajuan, dan histori disimpan? | Tidak dihapus sampai diputuskan |
 | OQ-08 | Siapa pemilik daftar resmi kode tipe transaksi? | Transaction Module |
@@ -2308,6 +2308,7 @@ Fase 1 sudah mencakup persetujuan berbasis nominal, tahap Checker dan Signer yan
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 0.1.0 | 2026-12-25 | Platform Architecture Team | Draf awal |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Menutup OQ-05; merujuk `CheckPermissions` dan `ValidateIdentities`; menyesuaikan §16.4 dengan pemisahan peran di Authority |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

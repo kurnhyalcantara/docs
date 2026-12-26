@@ -1,10 +1,10 @@
 # Konvensi Platform Backend
 ## Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-23
+**Tanggal:** 2026-12-26
 **Dokumen Terkait:** `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity)
 
 ---
@@ -166,7 +166,7 @@ BFF adalah OAuth confidential client: berjalan di server, sehingga aman menyimpa
 API Gateway (Kong) memvalidasi Access Token pada setiap request (verifikasi JWT dan daftar pencabutan `jti`, atau introspeksi; lihat PRD Autentikasi FR-TOKEN-002, FR-TOKEN-005, FR-TOKEN-006), lalu meneruskan klaimnya ke service di belakangnya dalam satu header `X-Authenticated-User` berisi JSON. Header ini adalah sumber identitas pengguna bagi service domain: service tidak memverifikasi JWT sendiri (PRD Autentikasi §16.3) dan tidak memanggil Authentication untuk mengambil konteks sesi.
 
 ```
-X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_abc123...","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
+X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","session_id":"sess_01H9XZ7K2...","device_id":"dev_xyz789...","aud":["corporate-portal"],"aal":"AAL2","amr":["pwd","otp","mfa"],"roles":["payment_maker"]}
 ```
 
 | Field | Sumber klaim | Keterangan |
@@ -178,7 +178,7 @@ X-Authenticated-User: {"identity_id":"identity_01H9XZ...","corporate_id":"corp_a
 | `aud` | `aud` | Array string; audiens token, dipakai untuk membatasi endpoint per portal |
 | `aal` | `aal` | `AAL1`/`AAL2`/`AAL3` |
 | `amr` | `amr` | Array string, nilai RFC 8176 (PRD Autentikasi FR-TOKEN-001) |
-| `roles` | `roles` | Array string; peran pengguna dari Authorization. Kosong (`[]`) bila tidak ada peran |
+| `roles` | `roles` | Array string; peran pengguna dari Authority. Kosong (`[]`) bila tidak ada peran |
 
 Seluruh nilai bertipe string (kecuali `aud`, `amr`, dan `roles`, array string), sesuai konvensi kontrak §7. Field yang kosong diisi `""` (atau `[]` untuk array), bukan dihilangkan.
 
