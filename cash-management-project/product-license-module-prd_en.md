@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Product License Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.2.0
+**Document Version:** 0.3.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -38,7 +38,7 @@
 
 The Product License Module is the single source of truth for **which bank products each corporate may use**: which product, with which features, and until when. Other modules ask it before opening a licensed capability.
 
-This document is the last of three PRDs: Corporate, Authority, and Product License. The products managed in the MVP are **Fund Transfer**, **Billing & Payment**, and **Account Receivables**. The module's technical name is shortened to `license` in paths, the gRPC package, events, and permissions.
+This document is the last of three PRDs: Corporate, Authority, and Product License. The products managed in the MVP are **Fund Transfer**, **Billing & Payment**, **Account Receivables**, and **Premium MFA**. The module's technical name is shortened to `license` in paths, the gRPC package, events, and permissions.
 
 ## Background and Problem
 
@@ -144,6 +144,7 @@ flowchart TB
 | Bank Administrator | Human | Bank Administration Portal. Maker or signer of license changes |
 | Corporate Admin, Corporate SysAdmin | Human | Corporate Portal. View their corporate's licenses |
 | Corporate User | Human | Corporate Portal. The menu follows available features |
+| Authentication Module | System | Checks the license when a security key (FIDO2) is registered |
 | Transaction Module | System | Checks the feature before a transaction is created |
 | Corporate Module | System | Emits corporate status |
 | Authority Module | System | Answers permissions of Bank Administrators and corporate admins |
@@ -254,6 +255,7 @@ flowchart TB
     CO["Corporate Module"]
     AZ["Authority Module"]
     TX["Transaction Module"]
+    AU["Authentication Module"]
     NA["Notification, Audit"]
 
     BFF -->|REST| GW
@@ -261,6 +263,7 @@ flowchart TB
     CO -->|"corporate status events"| PL
     PL -->|"gRPC: check permission"| AZ
     TX -->|"gRPC: CheckEntitlement"| PL
+    AU -->|"gRPC: CheckEntitlement"| PL
     PL -->|"all integration events"| NA
 ```
 
@@ -270,6 +273,12 @@ flowchart TB
 **Relationship:** Customer/Supplier, Product License is Upstream.
 **Synchronous [P]:** `CheckEntitlement(corporate_id, feature_code)`. Transaction maps transaction types to a `feature_code`.
 **When unavailable:** new transactions are refused (fail closed).
+
+### Product License → Authentication
+**Relationship:** Customer/Supplier, Product License is Upstream [C].
+**Synchronous:** `CheckEntitlement(corporate_id, "authentication.premium_factor")` when a premium factor is registered, never at login or MFA verification [C]. The premium factor is a security key (FIDO2); OTP and authenticator apps need no license.
+**Bank realm:** Bank Administrators do not belong to a corporate, so they need no license [P].
+**When unavailable:** security key registration is refused; other factors and login are unaffected [P].
 
 ### Corporate → Product License
 **Relationship:** Corporate is Upstream; Product License is a Conformist to status events.
@@ -282,7 +291,7 @@ flowchart TB
 ### Product License → Notification, Audit
 **Relationship:** Published Language. A consumer failure does not undo a license change.
 
-Identity and Authentication do not check licenses [C]: API clients and MFA factors are not products for sale (D-04).
+Identity does not check licenses [C]: API client registration is not a product for sale (D-04).
 
 There is no Partnership or Shared Kernel relationship. Workflow does not need licenses; a configuration for an unlicensed product is harmless because Transaction still refuses it.
 
@@ -642,9 +651,9 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ## 8.4 Entitlement Decisions
 
 ### FR-ENT-001: Checking a Feature
-**Priority:** Must · **Stage:** MVP · **Actor:** Transaction Module  
+**Priority:** Must · **Stage:** MVP · **Actor:** Transaction Module, Authentication Module  
 **Description:** Answers whether a corporate currently has one feature, from any product.  
-**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010  
+**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010, US-PL-014  
 **Preconditions:** The caller is registered for this RPC.  
 **Main flow:**
 1. Receive `corporate_id` and `feature_code`.
@@ -892,6 +901,22 @@ All user stories belong to the Product License bounded context.
 **Negative scenarios:**
 - Someone else cancels → `ERR-PLR-001`.
 
+## US-PL-014 — Using a Security Key
+**As a** Corporate User, **I want** to register a security key when my corporate has Premium MFA, **so that** my account is protected against phishing.
+
+**Description:** Authentication checks the license only at registration.  
+**Requirements:** FR-ENT-001  
+**Business rules:** BR-PL-006, BR-PL-008, BR-PL-010  
+**Dependencies:** Authentication
+
+**Acceptance Criteria:**
+- **Given** my corporate has an `ACTIVE` `PREMIUM_MFA`, **When** I register a security key, **Then** Authentication continues the registration.
+- **Given** my corporate does not have that license, **When** I register an authenticator app, **Then** registration succeeds without a license check.
+
+**Negative scenarios:**
+- Registering a security key without a license → refused by Authentication; `CheckEntitlement` answers `false` with `NO_LICENSE`.
+- The service is unavailable → security key registration is refused; login keeps working.
+
 ## 9.1 Traceability
 
 | Requirement | Priority | User stories | Business rules |
@@ -913,7 +938,7 @@ All user stories belong to the Product License bounded context.
 | FR-CHG-004 | Must | US-PL-013 | BR-PL-001, BR-PL-012 |
 | FR-CHG-005 | Must | US-PL-013 | BR-PL-011 |
 | FR-CHG-006 | Must | US-PL-013 | BR-PL-011 |
-| FR-ENT-001 | Must | US-PL-004, US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
+| FR-ENT-001 | Must | US-PL-004, US-PL-010, US-PL-014 | BR-PL-006, BR-PL-008, BR-PL-010 |
 | FR-AUD-001 | Must | US-PL-012 | BR-PL-009 |
 
 ---
@@ -930,7 +955,7 @@ flowchart LR
     CA(["Corporate Admin / SysAdmin"])
     CU(["Corporate User"])
     PL["Product License Service"]
-    ASK["Modules that ask<br/>Transaction"]
+    ASK["Modules that ask<br/>Transaction, Authentication"]
     CO["Corporate"]
     AZ["Authority"]
     SUP["Notification, Audit"]
@@ -1023,6 +1048,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     TX["Transaction"] -->|CheckEntitlement| PL["Product License"]
+    AU["Authentication"] -->|CheckEntitlement| PL
     PL -->|CheckPermission| AZ["Authority"]
 ```
 
@@ -1052,7 +1078,7 @@ The response contract follows §7 of the Platform Conventions: business errors u
 
 ## 11.1 Catalog, Permissions, and Error Codes
 
-**Initial catalog.** The three products are decided [C]. Their codes and feature breakdown are still proposals [P] (OQ-01).
+**Initial catalog.** The four products are decided [C]; Premium MFA is included for now and may be reviewed. Their codes and feature breakdown are still proposals [P] (OQ-01).
 
 | Product | Name | Feature | Inclusion | Checked by |
 |---|---|---|---|---|
@@ -1060,6 +1086,7 @@ The response contract follows §7 of the Platform Conventions: business errors u
 | | | `transaction.bulk_upload` | `OPTIONAL` | Transaction |
 | `BILLING_PAYMENT` | Billing & Payment | `transaction.billing_payment` | `INCLUDED` | Transaction (A-03) |
 | `ACCOUNT_RECEIVABLES` | Account Receivables | `transaction.account_receivables` | `INCLUDED` | Transaction (A-03) |
+| `PREMIUM_MFA` | Premium MFA: security key (FIDO2) | `authentication.premium_factor` | `INCLUDED` | Authentication |
 
 Callers ask per feature, not per product, so the product composition can change without changing the calling module. Billing & Payment is a product for paying the corporate's bills, not for charging license fees.
 
@@ -1253,7 +1280,7 @@ All paths start with `/api/v1/license/me`. The corporate comes from the token.
 
 | RPC | Caller | Request | Response | Status |
 |---|---|---|---|---|
-| `CheckEntitlement` | Transaction | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
+| `CheckEntitlement` | Transaction, Authentication | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
 
 Reasons when not available: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. For a feature with several inactive licenses, the reason returned is the one closest to active: suspended, not started, then expired.
 
@@ -1751,6 +1778,26 @@ sequenceDiagram
 
 This order is only an illustration; the Transaction PRD decides it, including whether the license is checked again at final approval (OQ-02).
 
+## 15.7 Security Key Registration
+
+```mermaid
+sequenceDiagram
+    actor US as Corporate User
+    participant AU as Authentication
+    participant PL as Product License
+    US->>AU: Register a security key (FIDO2)
+    AU->>PL: CheckEntitlement(corporate_id, authentication.premium_factor)
+    alt Licensed
+        PL-->>AU: allowed = true
+        AU-->>US: Continue registration
+    else Not licensed
+        PL-->>AU: allowed = false, NO_LICENSE
+        AU-->>US: Refused, ordinary factors remain available
+    else No answer
+        AU-->>US: Refused, try again later
+    end
+```
+
 ---
 
 # 16. Security Design
@@ -1839,7 +1886,7 @@ All items belong to the Product License bounded context.
 | F-001 | Catalog management through the portal | Few products, and new features need a release anyway | `Product` is already a separate aggregate |
 | F-002 | Product-specific configuration and quotas | No module needs it yet | Per-feature configuration values on the license, returned by `CheckEntitlement` |
 | F-003 | Product requests from the Corporate Portal | Handled outside the system first | The corporate's request becomes input for the bank maker, not a replacement for dual control |
-| F-004 | Bundles of several products | Only three products so far | One request with many licenses |
+| F-004 | Bundles of several products | Only four products so far | One request with many licenses |
 | F-005 | Trials and automatic renewal | No commercial policy yet | A new cause in the history |
 | F-006 | Initial products inside onboarding | Submitted separately for now (D-07) | Onboarding only needs to trigger a license request after the corporate is registered |
 
@@ -1854,7 +1901,7 @@ All items belong to the Product License bounded context.
 | D-01 | Product Catalog is part of this service in the MVP, as a separate aggregate | Confirmed | §5.3 |
 | D-02 | Licenses are separate from user permissions | Confirmed | BR-PL-010 |
 | D-03 | Fixed dual control: one maker and one signer, enforced in this module | Confirmed | BR-PL-001 |
-| D-04 | MVP products: Fund Transfer, Billing & Payment, and Account Receivables. API clients and premium MFA factors are not products, so they need no license | Confirmed | §11.1 |
+| D-04 | MVP products: Fund Transfer, Billing & Payment, Account Receivables, and for now Premium MFA (security key/FIDO2). API clients are not a product, so they need no license | Confirmed | §11.1 |
 | D-05 | Only the bank manages licenses; corporates only view them | Proposed | §8.2 |
 | D-06 | Every transaction type requires a licensed feature | Proposed | FR-ENT-001 |
 | D-07 | Licenses are granted through a separate request after the corporate is registered, not inside onboarding | Confirmed | F-006 |
@@ -1875,7 +1922,7 @@ All items belong to the Product License bounded context.
 |---|---|---|
 | A-01 | Commercial agreements are managed outside the platform | The agreement reference must be validated with another system |
 | A-02 | All corporates use Asia/Jakarta dates | A time zone is stored per corporate |
-| A-03 | All three products are processed by the Transaction Module | The feature code prefix and the list of RPC callers are adjusted |
+| A-03 | Fund Transfer, Billing & Payment, and Account Receivables are processed by the Transaction Module | The feature code prefix and the list of RPC callers are adjusted |
 
 | ID | Question | Interim proposal |
 |---|---|---|
@@ -1884,12 +1931,13 @@ All items belong to the Product License bounded context.
 | OQ-03 | How long is license history kept? | Not deleted until Compliance decides |
 | OQ-04 | What are the number of corporates and the peak check load? | TBD |
 | OQ-05 | What are the RPO and RTO targets? | TBD |
+| OQ-06 | Do registered security keys stop working when the Premium MFA license ends? | They keep working, but new ones cannot be registered, so users are not locked out |
 
 ## 20.4 Changes Needed in Other PRDs
 
 | PRD | Section | Change |
 |---|---|---|
-| Authentication | §2, §6.2 | Remove the Product Licensing relationship and the license check for premium MFA factors (D-04) |
+| Authentication | §6.2, FR-MFA-005 | State that the premium factor is FIDO2, checked through `CheckEntitlement` at registration, and not applicable to Bank Administrators |
 | Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Remove the `HasProduct` check, `ProductLicensingPort`, and `ERR-CR-011`; API client registration no longer needs a license (D-04) |
 | Corporate | D-10 | Already closed in v0.3.0: initial products are not part of onboarding |
 | Authority | §11.1 | The `license.*` permissions are added to the role catalog (v0.3.0) |
@@ -1902,6 +1950,7 @@ All items belong to the Product License bounded context.
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the three MVP products; removed the API and premium MFA products with `HasProduct`; decided on no grace period and no initial products in onboarding |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Restored Premium MFA (security key/FIDO2) as a product for now, checked through `CheckEntitlement` |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

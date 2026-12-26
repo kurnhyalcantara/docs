@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Product License — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.2.0
+**Versi Dokumen:** 0.3.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -38,7 +38,7 @@
 
 Modul Product License adalah sumber kebenaran tunggal atas **produk bank yang boleh dipakai setiap korporasi**: produk apa, dengan fitur apa, dan sampai kapan. Modul lain bertanya kepada modul ini sebelum membuka kapabilitas yang berlisensi.
 
-Dokumen ini adalah bagian terakhir dari tiga PRD: Corporate, Authority, dan Product License. Produk yang dikelola pada MVP adalah **Fund Transfer**, **Billing & Payment**, dan **Account Receivables**. Nama teknis modul ini disingkat menjadi `license` pada path, paket gRPC, event, dan izin.
+Dokumen ini adalah bagian terakhir dari tiga PRD: Corporate, Authority, dan Product License. Produk yang dikelola pada MVP adalah **Fund Transfer**, **Billing & Payment**, **Account Receivables**, dan **MFA Premium**. Nama teknis modul ini disingkat menjadi `license` pada path, paket gRPC, event, dan izin.
 
 ## Latar Belakang dan Masalah
 
@@ -144,6 +144,7 @@ flowchart TB
 | Bank Administrator | Manusia | Bank Administration Portal. Maker atau signer perubahan lisensi |
 | Corporate Admin, Corporate SysAdmin | Manusia | Corporate Portal. Melihat lisensi korporasinya |
 | Corporate User | Manusia | Corporate Portal. Menu mengikuti fitur yang tersedia |
+| Authentication Module | Sistem | Memeriksa lisensi saat security key (FIDO2) didaftarkan |
 | Transaction Module | Sistem | Memeriksa fitur sebelum transaksi dibuat |
 | Corporate Module | Sistem | Memancarkan status korporasi |
 | Authority Module | Sistem | Menjawab izin Bank Administrator dan admin korporasi |
@@ -254,6 +255,7 @@ flowchart TB
     CO["Corporate Module"]
     AZ["Authority Module"]
     TX["Transaction Module"]
+    AU["Authentication Module"]
     NA["Notification, Audit"]
 
     BFF -->|REST| GW
@@ -261,6 +263,7 @@ flowchart TB
     CO -->|"event status korporasi"| PL
     PL -->|"gRPC: periksa izin"| AZ
     TX -->|"gRPC: CheckEntitlement"| PL
+    AU -->|"gRPC: CheckEntitlement"| PL
     PL -->|"seluruh integration event"| NA
 ```
 
@@ -270,6 +273,12 @@ flowchart TB
 **Relasi:** Customer/Supplier, Product License sebagai Upstream.
 **Sinkron [P]:** `CheckEntitlement(corporate_id, feature_code)`. Transaction memetakan jenis transaksi ke `feature_code`.
 **Bila tidak tersedia:** transaksi baru ditolak (fail closed).
+
+### Product License → Authentication
+**Relasi:** Customer/Supplier, Product License sebagai Upstream [C].
+**Sinkron:** `CheckEntitlement(corporate_id, "authentication.premium_factor")` saat faktor premium didaftarkan, tidak pernah saat login atau verifikasi MFA [C]. Faktor premium adalah security key (FIDO2); OTP dan aplikasi autentikator tidak memerlukan lisensi.
+**Realm bank:** Bank Administrator tidak terikat korporasi, sehingga tidak memerlukan lisensi [P].
+**Bila tidak tersedia:** pendaftaran security key ditolak; faktor lain dan login tidak terpengaruh [P].
 
 ### Corporate → Product License
 **Relasi:** Corporate sebagai Upstream; Product License menjadi Conformist terhadap event status.
@@ -282,7 +291,7 @@ flowchart TB
 ### Product License → Notification, Audit
 **Relasi:** Published Language. Kegagalan konsumen tidak membatalkan perubahan lisensi.
 
-Identity dan Authentication tidak memeriksa lisensi [C]: API client dan faktor MFA bukan produk yang dijual (D-04).
+Identity tidak memeriksa lisensi [C]: pendaftaran API client bukan produk yang dijual (D-04).
 
 Tidak ada relasi Partnership maupun Shared Kernel. Workflow tidak memerlukan lisensi; konfigurasi untuk produk yang belum dilisensikan tidak berbahaya karena Transaction tetap menolaknya.
 
@@ -642,9 +651,9 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ## 8.4 Keputusan Entitlement
 
 ### FR-ENT-001: Memeriksa Fitur
-**Prioritas:** Must · **Tahap:** MVP · **Aktor:** Transaction Module  
+**Prioritas:** Must · **Tahap:** MVP · **Aktor:** Transaction Module, Authentication Module  
 **Deskripsi:** Menjawab apakah korporasi saat ini memiliki satu fitur, dari produk mana pun.  
-**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010  
+**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010 · **User story:** US-PL-004, US-PL-010, US-PL-014  
 **Prasyarat:** Pemanggil terdaftar untuk RPC ini.  
 **Alur utama:**
 1. Terima `corporate_id` dan `feature_code`.
@@ -892,6 +901,22 @@ Seluruh user story berada di bounded context Product License.
 **Skenario negatif:**
 - Orang lain membatalkan → `ERR-PLR-001`.
 
+## US-PL-014 — Memakai Security Key
+**Sebagai** Corporate User, **saya ingin** mendaftarkan security key bila korporasi saya memiliki MFA Premium, **agar** akun saya terlindungi dari phishing.
+
+**Deskripsi:** Authentication memeriksa lisensi saat pendaftaran saja.  
+**Kebutuhan:** FR-ENT-001  
+**Aturan bisnis:** BR-PL-006, BR-PL-008, BR-PL-010  
+**Dependency:** Authentication
+
+**Kriteria Penerimaan:**
+- **Given** korporasi saya memiliki `PREMIUM_MFA` yang `ACTIVE`, **When** saya mendaftarkan security key, **Then** pendaftaran dilanjutkan Authentication.
+- **Given** korporasi saya tidak memiliki lisensi itu, **When** saya mendaftarkan aplikasi autentikator, **Then** pendaftaran berhasil tanpa pemeriksaan lisensi.
+
+**Skenario negatif:**
+- Mendaftarkan security key tanpa lisensi → ditolak Authentication; `CheckEntitlement` menjawab `false` dengan `NO_LICENSE`.
+- Service tidak tersedia → pendaftaran security key ditolak; login tetap berjalan.
+
 ## 9.1 Keterlacakan
 
 | Kebutuhan | Prioritas | User story | Aturan bisnis |
@@ -913,7 +938,7 @@ Seluruh user story berada di bounded context Product License.
 | FR-CHG-004 | Must | US-PL-013 | BR-PL-001, BR-PL-012 |
 | FR-CHG-005 | Must | US-PL-013 | BR-PL-011 |
 | FR-CHG-006 | Must | US-PL-013 | BR-PL-011 |
-| FR-ENT-001 | Must | US-PL-004, US-PL-010 | BR-PL-006, BR-PL-008, BR-PL-010 |
+| FR-ENT-001 | Must | US-PL-004, US-PL-010, US-PL-014 | BR-PL-006, BR-PL-008, BR-PL-010 |
 | FR-AUD-001 | Must | US-PL-012 | BR-PL-009 |
 
 ---
@@ -930,7 +955,7 @@ flowchart LR
     CA(["Corporate Admin / SysAdmin"])
     CU(["Corporate User"])
     PL["Product License Service"]
-    ASK["Modul yang bertanya<br/>Transaction"]
+    ASK["Modul yang bertanya<br/>Transaction, Authentication"]
     CO["Corporate"]
     AZ["Authority"]
     SUP["Notification, Audit"]
@@ -1023,6 +1048,7 @@ flowchart TB
 ```mermaid
 flowchart LR
     TX["Transaction"] -->|CheckEntitlement| PL["Product License"]
+    AU["Authentication"] -->|CheckEntitlement| PL
     PL -->|CheckPermission| AZ["Authority"]
 ```
 
@@ -1052,7 +1078,7 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 
 ## 11.1 Katalog, Izin, dan Kode Galat
 
-**Katalog awal.** Ketiga produk sudah ditetapkan [C]. Kode dan rincian fiturnya masih usulan [P] (OQ-01).
+**Katalog awal.** Keempat produk sudah ditetapkan [C]; MFA Premium untuk sementara dan dapat ditinjau lagi. Kode dan rincian fiturnya masih usulan [P] (OQ-01).
 
 | Produk | Nama | Fitur | Sifat | Diperiksa oleh |
 |---|---|---|---|---|
@@ -1060,6 +1086,7 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 | | | `transaction.bulk_upload` | `OPTIONAL` | Transaction |
 | `BILLING_PAYMENT` | Billing & Payment | `transaction.billing_payment` | `INCLUDED` | Transaction (A-03) |
 | `ACCOUNT_RECEIVABLES` | Account Receivables | `transaction.account_receivables` | `INCLUDED` | Transaction (A-03) |
+| `PREMIUM_MFA` | MFA Premium: security key (FIDO2) | `authentication.premium_factor` | `INCLUDED` | Authentication |
 
 Pemanggil bertanya per fitur, bukan per produk, sehingga susunan produk dapat berubah tanpa mengubah modul pemanggil. Billing & Payment adalah produk pembayaran tagihan milik korporasi, bukan penagihan biaya lisensi.
 
@@ -1253,7 +1280,7 @@ Seluruh path berawalan `/api/v1/license/me`. Korporasi diambil dari token.
 
 | RPC | Pemanggil | Request | Response | Status |
 |---|---|---|---|---|
-| `CheckEntitlement` | Transaction | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
+| `CheckEntitlement` | Transaction, Authentication | `corporate_id`, `feature_code` | `allowed`, `reason`, `product_code`, `license_version` | [P] |
 
 Alasan bila tidak tersedia: `UNKNOWN_CORPORATE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_FEATURE`, `NO_LICENSE`, `LICENSE_NOT_STARTED`, `LICENSE_SUSPENDED`, `LICENSE_EXPIRED`. Untuk fitur dengan beberapa lisensi yang tidak aktif, alasan yang dikembalikan adalah yang paling dekat dengan aktif: disuspensi, belum mulai, lalu berakhir.
 
@@ -1751,6 +1778,26 @@ sequenceDiagram
 
 Urutan ini hanya ilustrasi; PRD Transaction yang menetapkannya, termasuk apakah lisensi diperiksa lagi pada persetujuan akhir (OQ-02).
 
+## 15.7 Pendaftaran Security Key
+
+```mermaid
+sequenceDiagram
+    actor US as Corporate User
+    participant AU as Authentication
+    participant PL as Product License
+    US->>AU: Daftarkan security key (FIDO2)
+    AU->>PL: CheckEntitlement(corporate_id, authentication.premium_factor)
+    alt Berlisensi
+        PL-->>AU: allowed = true
+        AU-->>US: Lanjutkan pendaftaran
+    else Tidak berlisensi
+        PL-->>AU: allowed = false, NO_LICENSE
+        AU-->>US: Ditolak, faktor biasa tetap tersedia
+    else Tidak ada jawaban
+        AU-->>US: Ditolak, coba lagi nanti
+    end
+```
+
 ---
 
 # 16. Desain Keamanan
@@ -1839,7 +1886,7 @@ Seluruhnya berada di bounded context Product License.
 | F-001 | Pengelolaan katalog lewat portal | Jumlah produk sedikit dan fitur baru tetap memerlukan rilis | `Product` sudah menjadi aggregate terpisah |
 | F-002 | Konfigurasi khusus produk dan kuota | Belum ada modul yang membutuhkannya | Nilai konfigurasi per fitur pada lisensi, dikembalikan `CheckEntitlement` |
 | F-003 | Permintaan produk dari Corporate Portal | Diproses di luar sistem dahulu | Pengajuan korporasi menjadi masukan bagi maker bank, bukan pengganti dual control |
-| F-004 | Paket beberapa produk | Baru tiga produk | Satu pengajuan dengan banyak lisensi |
+| F-004 | Paket beberapa produk | Baru empat produk | Satu pengajuan dengan banyak lisensi |
 | F-005 | Masa percobaan dan perpanjangan otomatis | Kebijakan komersialnya belum ada | Penyebab baru di histori |
 | F-006 | Produk awal di dalam onboarding | Untuk sementara diajukan terpisah (D-07) | Onboarding cukup memanggil pengajuan lisensi setelah korporasi terdaftar |
 
@@ -1854,7 +1901,7 @@ Seluruhnya berada di bounded context Product License.
 | D-01 | Product Catalog menjadi bagian service ini pada MVP, sebagai aggregate terpisah | Confirmed | §5.3 |
 | D-02 | Lisensi terpisah dari izin pengguna | Confirmed | BR-PL-010 |
 | D-03 | Dual control tetap: satu maker dan satu signer, ditegakkan di modul ini | Confirmed | BR-PL-001 |
-| D-04 | Produk MVP: Fund Transfer, Billing & Payment, dan Account Receivables. API client dan faktor MFA premium bukan produk, sehingga tidak memerlukan lisensi | Confirmed | §11.1 |
+| D-04 | Produk MVP: Fund Transfer, Billing & Payment, Account Receivables, dan untuk sementara MFA Premium (security key/FIDO2). API client bukan produk, sehingga tidak memerlukan lisensi | Confirmed | §11.1 |
 | D-05 | Lisensi hanya dikelola bank; korporasi hanya melihat | Proposed | §8.2 |
 | D-06 | Setiap jenis transaksi memerlukan fitur berlisensi | Proposed | FR-ENT-001 |
 | D-07 | Lisensi diberikan lewat pengajuan tersendiri setelah korporasi terdaftar, bukan di dalam onboarding | Confirmed | F-006 |
@@ -1875,7 +1922,7 @@ Seluruhnya berada di bounded context Product License.
 |---|---|---|
 | A-01 | Perjanjian komersial dikelola di luar platform | Referensi perjanjian perlu divalidasi ke sistem lain |
 | A-02 | Semua korporasi memakai tanggal Asia/Jakarta | Zona waktu disimpan per korporasi |
-| A-03 | Ketiga produk diproses Transaction Module | Awalan kode fitur dan daftar pemanggil RPC disesuaikan |
+| A-03 | Fund Transfer, Billing & Payment, dan Account Receivables diproses Transaction Module | Awalan kode fitur dan daftar pemanggil RPC disesuaikan |
 
 | ID | Pertanyaan | Usulan sementara |
 |---|---|---|
@@ -1884,12 +1931,13 @@ Seluruhnya berada di bounded context Product License.
 | OQ-03 | Berapa lama histori lisensi disimpan? | Tidak dihapus sampai diputuskan Compliance |
 | OQ-04 | Berapa jumlah korporasi dan beban puncak pemeriksaan? | TBD |
 | OQ-05 | Berapa target RPO dan RTO? | TBD |
+| OQ-06 | Apakah security key yang sudah terdaftar berhenti saat lisensi MFA Premium habis? | Tetap dapat dipakai, tetapi tidak dapat mendaftarkan yang baru, agar pengguna tidak terkunci |
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
 | PRD | Bagian | Penyesuaian |
 |---|---|---|
-| Authentication | §2, §6.2 | Hapus relasi Product Licensing dan pemeriksaan lisensi untuk faktor MFA premium (D-04) |
+| Authentication | §6.2, FR-MFA-005 | Sebutkan bahwa faktor premium adalah FIDO2, diperiksa lewat `CheckEntitlement` saat pendaftaran, dan tidak berlaku bagi Bank Administrator |
 | Identity | FR-CLIENT-001, §6.2, §7.4, §11 | Hapus pemeriksaan `HasProduct`, `ProductLicensingPort`, dan `ERR-CR-011`; pendaftaran API client tidak lagi memerlukan lisensi (D-04) |
 | Corporate | D-10 | Sudah ditutup di v0.3.0: produk awal bukan bagian onboarding |
 | Authority | §11.1 | Izin `license.*` ditambahkan ke katalog peran (v0.3.0) |
@@ -1902,6 +1950,7 @@ Seluruhnya berada di bounded context Product License.
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan tiga produk MVP; menghapus produk API dan MFA premium beserta `HasProduct`; menetapkan tanpa masa tenggang dan tanpa produk awal di onboarding |
+| 0.3.0 | 2026-12-26 | Platform Architecture Team | Mengembalikan MFA Premium (security key/FIDO2) sebagai produk untuk sementara, diperiksa lewat `CheckEntitlement` |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
