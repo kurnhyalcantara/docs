@@ -1,7 +1,7 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Authority — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.1.0
+**Versi Dokumen:** 0.2.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
@@ -406,7 +406,7 @@ classDiagram
 
 ### UserAuthority
 **Batas konsistensi:** seluruh kewenangan satu pengguna, diganti utuh dan diberi satu `version`.
-**Invarian:** peran cocok dengan tipe principal; limit dan rekening hanya untuk `CORPORATE_USER`; limit per transaksi tidak melebihi harian; rekening milik korporasi yang sama.
+**Invarian:** peran cocok dengan tipe principal; tidak memegang peran maker dan signer administratif sekaligus; limit dan rekening hanya untuk `CORPORATE_USER`; limit per transaksi tidak melebihi harian; rekening milik korporasi yang sama.
 **Mengapa satu aggregate:** signer harus melihat dan menyetujui gabungannya. Peran tanpa limit, atau limit tanpa peran, tidak memberi gambaran risiko yang utuh.
 
 ### AuthorityChangeRequest
@@ -425,7 +425,7 @@ classDiagram
 | `AuthorityContent` | Peran, limit, dan rekening sebagai satu isi lengkap |
 | `PermissionCode` | `<modul>.<objek>.<aksi>` |
 | `PermissionScope` | `OWN_CORPORATE`, `ANY_CORPORATE`, `BANK` |
-| `AdminFunction` | `MAKER`, `SIGNER`, atau kosong; dipakai menghitung keterkelolaan |
+| `AdminFunction` | `MAKER`, `SIGNER`, atau `NONE`; satu pengguna memegang paling banyak satu fungsi (BR-AZ-017) |
 | `AccessLevel` | `VIEW`, `TRANSACT` |
 | `ScopeKey` | `corporate_id` atau `BANK` |
 | `ContentDigest` | SHA-256 dari serialisasi kanonis (RFC 8785) `request_id` dan isi pengajuan |
@@ -496,7 +496,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-ASG-001: Mengubah Kewenangan Pengguna
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Admin yang berwenang (maker)  
 **Deskripsi:** Menetapkan peran, limit, dan rekening satu pengguna sebagai satu keadaan lengkap. Mencabut berarti mengirim keadaan tanpa hak tersebut.  
-**Aturan bisnis:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004 · **User story:** US-AZ-001, US-AZ-003  
+**Aturan bisnis:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 · **User story:** US-AZ-001, US-AZ-003  
 **Prasyarat:** Pengguna tidak dinonaktifkan; maker bukan pengguna itu.  
 **Alur utama:**
 1. Maker memilih pengguna dan menyusun keadaan baru.
@@ -505,13 +505,13 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 4. Setelah disetujui, keadaan diganti dan `UserAuthorityChanged` dipancarkan.
 
 **Alur alternatif:** Keadaan kosong mencabut seluruh kewenangan.  
-**Alur pengecualian:** Peran tidak cocok → `ERR-AZ-002`; pengguna nonaktif → `ERR-AZ-007`; tidak ada perbedaan → `ERR-AZ-008`; maker adalah subjek → `ERR-ACR-003`.  
+**Alur pengecualian:** Peran tidak cocok → `ERR-AZ-002`; peran maker dan signer administratif sekaligus → `ERR-AZ-011`; pengguna nonaktif → `ERR-AZ-007`; tidak ada perbedaan → `ERR-AZ-008`; maker adalah subjek → `ERR-ACR-003`.  
 **Pascakondisi:** Pemeriksaan izin berikutnya memakai keadaan baru.
 
 ### FR-ASG-002: Menetapkan Peran Awal
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Corporate Module  
 **Deskripsi:** Menerapkan peran admin awal atas permintaan Corporate saat onboarding. Dual control sudah terjadi di Corporate [C].  
-**Aturan bisnis:** BR-AZ-003, BR-AZ-004, BR-AZ-012 · **User story:** US-AZ-004  
+**Aturan bisnis:** BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 · **User story:** US-AZ-004  
 **Prasyarat:** Korporasi belum pernah menerima peran awal; pemanggil adalah Corporate.  
 **Alur utama:**
 1. Corporate memanggil `AssignInitialRoles`.
@@ -520,7 +520,7 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 4. Seluruh peran diterapkan dalam satu transaksi.
 
 **Alur alternatif:** `onboarding_id` dan isi yang sama dikirim lagi → hasil sukses yang sama. `IdentityCreated` belum diterima → `ERR-AZ-010`, dapat diulang.  
-**Alur pengecualian:** Korporasi sudah menerima peran awal dari onboarding lain → `ERR-AZ-009`; komposisi tidak memenuhi keterkelolaan → `ERR-AZ-006`.  
+**Alur pengecualian:** Korporasi sudah menerima peran awal dari onboarding lain → `ERR-AZ-009`; satu admin menerima kedua peran → `ERR-AZ-011`; komposisi tidak memenuhi keterkelolaan → `ERR-AZ-006`.  
 **Pascakondisi:** Korporasi berstatus `COVERED`.
 
 ### FR-ASG-003: Bantuan Bank
@@ -540,17 +540,17 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-ASG-004: Bootstrap Peran Bank
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Petugas operasional  
 **Deskripsi:** Memberi peran kepada admin bank pertama, melengkapi break-glass Identity (FR-BANK-004 PRD Identity).  
-**Aturan bisnis:** BR-AZ-004, BR-AZ-014 · **User story:** US-AZ-006  
+**Aturan bisnis:** BR-AZ-004, BR-AZ-014, BR-AZ-017 · **User story:** US-AZ-006  
 **Prasyarat:** Realm bank tidak `COVERED`; tersedia persetujuan tertulis dua pejabat.  
 **Alur utama:**
 1. Petugas menjalankan perintah `bootstrap-bank-roles` di dalam container.
 2. Sistem memeriksa bahwa kedua identitas adalah `BANK_ADMINISTRATOR` hasil break-glass Identity.
-3. Keduanya mendapat `bank_maker` dan `bank_signer`.
+3. Petugas menetapkan siapa yang menerima `bank_maker` dan siapa yang menerima `bank_signer`.
 4. `BankRolesBootstrapped` dipancarkan dan tim keamanan mendapat alert.
 
 **Alur alternatif:** —  
 **Alur pengecualian:** Realm bank sudah `COVERED` → perintah menolak berjalan.  
-**Pascakondisi:** Dua admin bank dapat saling memeriksa pekerjaan.
+**Pascakondisi:** Realm bank memiliki satu maker dan satu signer, lalu dapat menambah admin lain lewat alur biasa.
 
 ### FR-ASG-005: Pencabutan Otomatis
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Sistem  
@@ -586,14 +586,14 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-LIM-001: Menetapkan Limit Pengguna
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Admin yang berwenang (maker)  
 **Deskripsi:** Menetapkan limit per transaksi dan harian per tipe transaksi dan mata uang, sebagai bagian dari FR-ASG-001.  
-**Aturan bisnis:** BR-AZ-003, BR-AZ-009, BR-AZ-010 · **User story:** US-AZ-009  
+**Aturan bisnis:** BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-018, BR-AZ-019 · **User story:** US-AZ-009  
 **Prasyarat:** Subjek bertipe `CORPORATE_USER`.  
 **Alur utama:**
 1. Maker mengisi limit untuk tiap tipe transaksi yang boleh dikerjakan.
 2. Sistem memvalidasi nominal dan duplikasi.
 3. Alur pengajuan dijalankan.
 
-**Alur alternatif:** Peran transaksi tanpa limit: diterima dengan peringatan `NO_LIMITS`, tetapi aksi yang mensyaratkan limit akan ditolak.  
+**Alur alternatif:** `payment_maker` atau `payment_signer` tanpa limit: diterima dengan peringatan `NO_LIMITS`, tetapi aksi yang mensyaratkan limit akan ditolak.  
 **Alur pengecualian:** Nominal tidak sah atau pasangan berulang → `ERR-AZ-004`; subjek bukan `CORPORATE_USER` → `ERR-AZ-003`.  
 **Pascakondisi:** Limit pengguna boleh lebih tinggi dari limit korporasi; yang terkecil yang berlaku.
 
@@ -744,15 +744,15 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 ### FR-DEC-003: Memeriksa Kewenangan Transaksi
 **Prioritas:** Must · **Tahap:** MVP · **Aktor:** Transaction Module  
 **Deskripsi:** Menjawab izin, limit, dan akses rekening untuk satu aksi transaksi dalam satu panggilan.  
-**Aturan bisnis:** BR-AZ-007, BR-AZ-009, BR-AZ-010 · **User story:** US-AZ-012  
+**Aturan bisnis:** BR-AZ-007, BR-AZ-009, BR-AZ-010, BR-AZ-018 · **User story:** US-AZ-012  
 **Prasyarat:** Pemanggil terdaftar untuk RPC ini.  
 **Alur utama:**
 1. Periksa izin seperti FR-DEC-001.
 2. Periksa akses `TRANSACT` atas rekening sumber.
-3. Ambil limit untuk tipe transaksi dan mata uang.
+3. Untuk Maker dan Signer, ambil limit menurut tipe transaksi dan mata uang.
 4. Kembalikan keputusan, limit, dan `authority_version`.
 
-**Alur alternatif:** Aksi Checker tidak memakai limit [P], OQ-01.  
+**Alur alternatif:** Limit berlaku untuk aksi Maker dan Signer. Aksi Checker tidak memakai limit [C], BR-AZ-018.  
 **Alur pengecualian:** Ditolak dengan alasan `NO_PERMISSION`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`, atau `IDENTITY_NOT_ACTIVE`.  
 **Pascakondisi:** Transaction membandingkan nominal dengan limit pengguna dan limit korporasi, lalu memeriksa penugasan di Workflow.
 
@@ -804,13 +804,16 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 | BR-AZ-014 | Bootstrap hanya berjalan bila realm bank tidak `COVERED` | [P] |
 | BR-AZ-015 | Keputusan memakai data Authority, bukan klaim `roles` di token | [C] |
 | BR-AZ-016 | Persetujuan dan penolakan memerlukan AAL2 | [P] |
-| BR-AZ-017 | Satu orang boleh memegang peran maker dan signer sekaligus, tetapi tetap tidak dapat memutuskan pengajuannya sendiri | [P], OQ-02 |
+| BR-AZ-017 | Satu orang tidak boleh memegang peran maker dan signer administratif sekaligus, baik di korporasi maupun di realm bank | [C] |
+| BR-AZ-018 | Limit pengguna berlaku untuk Maker dan Signer transaksi, tidak untuk Checker | [C] |
+| BR-AZ-019 | Limit harian dihitung gabungan dari semua rekening, per tipe transaksi dan mata uang | [C] |
 
 ## 8.9 Kombinasi Peran
 
 | Kombinasi | Boleh? | Alasan |
 |---|---|---|
-| `corporate_admin` + `corporate_sysadmin` | Ya [P] | BR-AZ-017; dengan dua admin, keduanya dapat saling menggantikan |
+| `corporate_admin` + `corporate_sysadmin` | Tidak [C] | BR-AZ-017; maker dan signer administratif adalah orang yang berbeda |
+| `bank_maker` + `bank_signer` | Tidak [C] | BR-AZ-017 |
 | `corporate_*` + `payment_*` | Tidak [C] | Tipe principal berbeda; orangnya memerlukan dua identitas |
 | `payment_maker` + `payment_signer` | Ya, sebagai izin | Workflow melarang keduanya pada transaksi yang sama [C] |
 | `payment_checker` + `payment_signer` | Ya [C] | Diizinkan PRD Workflow |
@@ -828,7 +831,7 @@ Seluruh user story berada di bounded context Authority.
 
 **Deskripsi:** Pengguna sudah dibuat di Identity dan belum memiliki kewenangan.  
 **Kebutuhan:** FR-ROL-001, FR-ASG-001, FR-CHG-001  
-**Aturan bisnis:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-011  
+**Aturan bisnis:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-011, BR-AZ-017  
 **Dependency:** Identity (`IdentityCreated`)
 
 **Kriteria Penerimaan:**
@@ -837,6 +840,7 @@ Seluruh user story berada di bounded context Authority.
 
 **Skenario negatif:**
 - Memberi `payment_maker` kepada admin → `ERR-AZ-002`.
+- Memberi `corporate_admin` dan `corporate_sysadmin` kepada satu orang → `ERR-AZ-011`.
 - Pengguna korporasi lain → `ERR-AZ-001`.
 - Mengajukan untuk diri sendiri → `ERR-ACR-003`.
 
@@ -894,25 +898,26 @@ Seluruh user story berada di bounded context Authority.
 
 **Deskripsi:** Dikerjakan dua Bank Administrator.  
 **Kebutuhan:** FR-ASG-003, FR-ASG-006  
-**Aturan bisnis:** BR-AZ-001, BR-AZ-013  
+**Aturan bisnis:** BR-AZ-001, BR-AZ-013, BR-AZ-017  
 **Dependency:** Notification
 
 **Kriteria Penerimaan:**
-- **Given** korporasi berstatus `AT_RISK`, **When** maker dan signer bank memberi `corporate_sysadmin` kepada admin yang tersisa, **Then** status kembali `COVERED` bila ada maker lain, dan admin korporasi diberi tahu.
+- **Given** korporasi `AT_RISK` karena satu-satunya signer keluar, dan admin baru sudah dibuat di Identity, **When** maker dan signer bank memberi `corporate_sysadmin` kepada admin baru itu, **Then** status kembali `COVERED` dan admin korporasi diberi tahu.
 
 **Skenario negatif:**
 - Tanpa nomor surat → `ERR-ACR-011`.
+- Menambahkan `corporate_sysadmin` kepada maker yang tersisa tanpa mencabut `corporate_admin` → `ERR-AZ-011`.
 
 ## US-AZ-006 — Menyiapkan Admin Bank Pertama
 **Sebagai** Petugas operasional, **saya ingin** memberi peran kepada dua admin bank hasil break-glass, **agar** platform dapat mulai dipakai.
 
 **Deskripsi:** Tidak tersedia lewat API.  
 **Kebutuhan:** FR-ASG-004  
-**Aturan bisnis:** BR-AZ-014  
+**Aturan bisnis:** BR-AZ-014, BR-AZ-017  
 **Dependency:** Identity (FR-BANK-004)
 
 **Kriteria Penerimaan:**
-- **Given** realm bank belum memiliki pemegang peran, **When** perintah dijalankan dengan nomor persetujuan tertulis, **Then** kedua admin mendapat `bank_maker` dan `bank_signer`, dan alert terkirim.
+- **Given** realm bank belum memiliki pemegang peran, **When** perintah dijalankan dengan nomor persetujuan tertulis, **Then** satu admin mendapat `bank_maker`, yang lain `bank_signer`, dan alert terkirim.
 
 **Skenario negatif:**
 - Realm bank sudah `COVERED` → perintah menolak.
@@ -951,11 +956,12 @@ Seluruh user story berada di bounded context Authority.
 
 **Deskripsi:** Limit ditetapkan per tipe transaksi dan mata uang.  
 **Kebutuhan:** FR-LIM-001  
-**Aturan bisnis:** BR-AZ-003, BR-AZ-009, BR-AZ-010  
+**Aturan bisnis:** BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-019  
 **Dependency:** Transaction, Corporate
 
 **Kriteria Penerimaan:**
 - **Given** limit Budi Rp500 juta dan limit korporasi Rp1 miliar, **When** Budi membuat transaksi Rp600 juta, **Then** Transaction menolaknya berdasarkan limit Budi.
+- **Given** limit harian Budi Rp2 miliar dan ia sudah mengirim Rp1,5 miliar dari rekening A, **When** Budi mengirim Rp600 juta dari rekening B, **Then** Transaction menolaknya karena pemakaian semua rekening digabung.
 
 **Skenario negatif:**
 - Limit per transaksi di atas limit harian → `ERR-AZ-004`.
@@ -996,14 +1002,15 @@ Seluruh user story berada di bounded context Authority.
 
 **Deskripsi:** Dipanggil saat membuat, memeriksa, dan menandatangani transaksi.  
 **Kebutuhan:** FR-DEC-003  
-**Aturan bisnis:** BR-AZ-009, BR-AZ-010  
+**Aturan bisnis:** BR-AZ-009, BR-AZ-010, BR-AZ-018  
 **Dependency:** Transaction, Workflow
 
 **Kriteria Penerimaan:**
 - **Given** pengguna memenuhi ketiganya, **When** `CheckTransactionAuthority` dipanggil, **Then** jawabannya izinkan beserta limit dan `authority_version`.
+- **Given** Checker tidak memiliki limit, **When** aksi pemeriksaan ditanyakan, **Then** jawabannya izinkan bila izin dan akses rekening terpenuhi.
 
 **Skenario negatif:**
-- Limit untuk mata uang itu tidak ada → ditolak dengan `NO_LIMIT`.
+- Limit Maker atau Signer untuk mata uang itu tidak ada → ditolak dengan `NO_LIMIT`.
 
 ## US-AZ-013 — Memuat Peran di Token
 **Sebagai** Authentication Module, **saya ingin** mengambil nama peran saat menerbitkan token, **agar** gateway dapat menyaring akses awal.
@@ -1056,13 +1063,13 @@ Seluruh user story berada di bounded context Authority.
 | FR-ROL-001 | Must | US-AZ-001 | BR-AZ-003, BR-AZ-015 |
 | FR-ROL-002 | Must | US-AZ-015 | BR-AZ-011 |
 | FR-ROL-003 | Should | US-AZ-015 | BR-AZ-011 |
-| FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004 |
-| FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012 |
+| FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 |
+| FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 |
 | FR-ASG-003 | Must | US-AZ-005 | BR-AZ-001, BR-AZ-002, BR-AZ-013 |
-| FR-ASG-004 | Must | US-AZ-006 | BR-AZ-004, BR-AZ-014 |
+| FR-ASG-004 | Must | US-AZ-006 | BR-AZ-004, BR-AZ-014, BR-AZ-017 |
 | FR-ASG-005 | Must | US-AZ-007 | BR-AZ-007, BR-AZ-008 |
 | FR-ASG-006 | Must | US-AZ-003, US-AZ-005, US-AZ-008 | BR-AZ-004, BR-AZ-005 |
-| FR-LIM-001 | Must | US-AZ-009 | BR-AZ-003, BR-AZ-009, BR-AZ-010 |
+| FR-LIM-001 | Must | US-AZ-009 | BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-018, BR-AZ-019 |
 | FR-ACC-001 | Should | US-AZ-010 | BR-AZ-003, BR-AZ-010 |
 | FR-ACC-002 | Should | US-AZ-010 | BR-AZ-008 |
 | FR-CHG-001 | Must | US-AZ-001 | BR-AZ-001, BR-AZ-002, BR-AZ-006 |
@@ -1073,7 +1080,7 @@ Seluruh user story berada di bounded context Authority.
 | FR-CHG-006 | Must | US-AZ-014 | BR-AZ-006 |
 | FR-DEC-001 | Must | US-AZ-011 | BR-AZ-007, BR-AZ-011, BR-AZ-015 |
 | FR-DEC-002 | Should | US-AZ-011 | BR-AZ-011 |
-| FR-DEC-003 | Must | US-AZ-012 | BR-AZ-007, BR-AZ-009, BR-AZ-010 |
+| FR-DEC-003 | Must | US-AZ-012 | BR-AZ-007, BR-AZ-009, BR-AZ-010, BR-AZ-018 |
 | FR-DEC-004 | Must | US-AZ-013 | BR-AZ-015 |
 | FR-AUD-001 | Must | US-AZ-015 | BR-AZ-011, BR-AZ-016 |
 
@@ -1240,6 +1247,7 @@ Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah us
 | `ERR-AZ-008` | Tidak ada perbedaan dengan kewenangan yang berlaku |
 | `ERR-AZ-009` | Peran awal korporasi ini sudah pernah ditetapkan |
 | `ERR-AZ-010` | Identitas belum diterima (`IDENTITY_NOT_PROJECTED`); coba lagi |
+| `ERR-AZ-011` | Satu pengguna tidak boleh memegang peran maker dan signer administratif sekaligus |
 | `ERR-ACR-001` | Pengajuan tidak ditemukan atau di luar lingkup pemanggil |
 | `ERR-ACR-002` | Maker tidak dapat memutuskan pengajuannya sendiri |
 | `ERR-ACR-003` | Subjek tidak dapat menjadi maker atau signer |
@@ -1263,10 +1271,10 @@ Seluruh path berawalan `/api/v1/authority`. Korporasi diambil dari token.
 | API-AZ-03 | `GET /users` | Daftar kewenangan. Query: `role`, `principal_type`, `authority_status`, `page`, `page_size` (maks. 100) | `authority.user.read` | — |
 | API-AZ-04 | `GET /users/{identity_id}` | Kewenangan satu pengguna | `authority.user.read` | `ERR-AZ-001` |
 | API-AZ-05 | `GET /users/{identity_id}/history` | Histori. Query: `page`, `page_size` | `authority.user.read` | `ERR-AZ-001` |
-| API-AZ-06 | `POST /change-requests` | Mengajukan perubahan | `authority.change.submit` | `ERR-AZ-001..008`, `ERR-ACR-003`, `ERR-ACR-010` |
+| API-AZ-06 | `POST /change-requests` | Mengajukan perubahan | `authority.change.submit` | `ERR-AZ-001..008`, `ERR-AZ-011`, `ERR-ACR-003`, `ERR-ACR-010` |
 | API-AZ-07 | `GET /change-requests` | Daftar. Query: `status`, `subject_identity_id`, `mine`, `actionable`, `page`, `page_size` | `authority.user.read` | — |
 | API-AZ-08 | `GET /change-requests/{request_id}` | Perbedaan, peringatan, dan digest | `authority.user.read` | `ERR-ACR-001` |
-| API-AZ-09 | `POST /change-requests/{request_id}/approve` | Menyetujui dan menerapkan | `authority.change.approve` | `ERR-ACR-001..007`, `ERR-ACR-009`, `ERR-AZ-002..007` |
+| API-AZ-09 | `POST /change-requests/{request_id}/approve` | Menyetujui dan menerapkan | `authority.change.approve` | `ERR-ACR-001..007`, `ERR-ACR-009`, `ERR-AZ-002..007`, `ERR-AZ-011` |
 | API-AZ-10 | `POST /change-requests/{request_id}/reject` | Menolak. Body: `reason` | `authority.change.approve` | `ERR-ACR-001..004`, `ERR-ACR-006`, `ERR-ACR-009` |
 | API-AZ-11 | `POST /change-requests/{request_id}/cancel` | Membatalkan. Body `{}` | `authority.change.submit` | `ERR-ACR-001`, `ERR-ACR-004` |
 
@@ -1406,7 +1414,7 @@ Hanya menerima token ber-`aud` Bank Administration Portal. Seluruh path berawala
 | `CheckPermissions` | Workflow | `identity_ids[]`, `action`, `corporate_id`, `attributes` | `results[]` (`identity_id`, `allowed`, `reason`) | [P] |
 | `CheckTransactionAuthority` | Transaction | `identity_id`, `corporate_id`, `action`, `transaction_type`, `currency`, `account_id` | `allowed`, `reason`, `per_transaction`, `daily`, `authority_version` | [P] |
 | `GetRoles` | Authentication | `identity_id` | `roles[]` | [P] |
-| `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Sukses; galat `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010` | [P] |
+| `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Sukses; galat `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010`, `ERR-AZ-011` | [P] |
 
 Alasan penolakan: `UNKNOWN_IDENTITY`, `IDENTITY_NOT_ACTIVE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PERMISSION`, `NO_PERMISSION`, `OUT_OF_SCOPE`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`. Alasan hanya untuk log pemanggil dan tidak ditampilkan kepada pengguna.
 
@@ -1458,8 +1466,8 @@ CREATE TABLE roles (
     name            VARCHAR(100) NOT NULL,
     description     TEXT NOT NULL DEFAULT '',
     principal_type  VARCHAR(32) NOT NULL CHECK (principal_type IN ('BANK_ADMINISTRATOR', 'CORPORATE_ADMIN', 'CORPORATE_USER')),
-    admin_function  VARCHAR(8) CHECK (admin_function IN ('MAKER', 'SIGNER')),   -- NULL bila bukan peran maker-signer administratif
-    UNIQUE (code, principal_type)
+    admin_function  VARCHAR(8) NOT NULL DEFAULT 'NONE' CHECK (admin_function IN ('MAKER', 'SIGNER', 'NONE')),
+    UNIQUE (code, principal_type, admin_function)
 );
 
 CREATE TABLE permissions (
@@ -1509,7 +1517,7 @@ CREATE INDEX idx_account_corporate ON account_projections(corporate_id);
 ```
 
 ### user_authorities, user_roles, user_limits, user_accounts
-**Tujuan:** kewenangan yang berlaku. `principal_type` disalin agar basis data menolak peran yang tidak cocok. **Invarian:** peran cocok dengan tipe principal; limit dan rekening hanya untuk `CORPORATE_USER`.
+**Tujuan:** kewenangan yang berlaku. `principal_type` dan `admin_function` disalin agar basis data menolak peran yang tidak cocok atau dirangkap. **Invarian:** peran cocok dengan tipe principal; limit dan rekening hanya untuk `CORPORATE_USER`.
 
 ```sql
 CREATE TABLE user_authorities (
@@ -1525,11 +1533,14 @@ CREATE TABLE user_roles (
     identity_id     UUID NOT NULL,
     principal_type  VARCHAR(32) NOT NULL,
     role_code       VARCHAR(32) NOT NULL,
+    admin_function  VARCHAR(8) NOT NULL,           -- disalin dari roles, dijaga foreign key
     assigned_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (identity_id, role_code),
     FOREIGN KEY (identity_id, principal_type) REFERENCES user_authorities(identity_id, principal_type),
-    FOREIGN KEY (role_code, principal_type) REFERENCES roles(code, principal_type)
+    FOREIGN KEY (role_code, principal_type, admin_function) REFERENCES roles(code, principal_type, admin_function)
 );
+-- satu fungsi administratif per orang (BR-AZ-017)
+CREATE UNIQUE INDEX uq_user_admin_function ON user_roles(identity_id) WHERE admin_function <> 'NONE';
 CREATE INDEX idx_user_roles_role ON user_roles(role_code);
 
 CREATE TABLE user_limits (
@@ -1659,7 +1670,7 @@ Garis putus-putus berarti hubungan logis tanpa foreign key.
 - `identity_id`, `corporate_id`, dan `account_id` berasal dari event pemiliknya; tidak ada foreign key lintas basis data.
 - Peran, limit, dan rekening yang dicabut dihapus dari tabel yang berlaku; jejaknya ada di `authority_history`.
 - Saat `IdentityAnonymized`, tidak ada data pribadi yang perlu dihapus karena Authority hanya menyimpan ID.
-- Masa simpan histori belum ditetapkan (OQ-06).
+- Masa simpan histori belum ditetapkan (OQ-03).
 - Perubahan katalog peran adalah migrasi yang ditinjau Security. Izin baru ditambahkan lebih dulu daripada modul yang memakainya.
 
 ---
@@ -1736,8 +1747,10 @@ Modul lain tidak boleh membangun salinan kewenangan dari event ini untuk memutus
 
 ```json
 {
-  "identity_ids": ["5b1e0c1a-0021-4c1e-9a10-000000000021", "5b1e0c1a-0022-4c1e-9a10-000000000022"],
-  "roles": ["bank_maker", "bank_signer"],
+  "assignments": [
+    { "identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021", "role": "bank_maker" },
+    { "identity_id": "5b1e0c1a-0022-4c1e-9a10-000000000022", "role": "bank_signer" }
+  ],
   "approval_ref": "SK/IT-SEC/2026/001"
 }
 ```
@@ -1986,11 +1999,11 @@ sequenceDiagram
     OP->>ID: bootstrap-bank-admins (nomor persetujuan)
     ID->>KF: IdentityCreated ×2, BreakGlassBootstrapExecuted
     KF->>AZ: Proyeksikan dan catat kelayakan
-    OP->>AZ: bootstrap-bank-roles (nomor persetujuan)
+    OP->>AZ: bootstrap-bank-roles (maker, signer, nomor persetujuan)
     alt Realm bank sudah COVERED
         AZ-->>OP: Ditolak
     else Belum COVERED
-        AZ->>AZ: Beri bank_maker dan bank_signer kepada keduanya
+        AZ->>AZ: Beri bank_maker kepada satu admin, bank_signer kepada yang lain
         AZ->>KF: BankRolesBootstrapped
         AZ-->>OP: Selesai
     end
@@ -2028,8 +2041,9 @@ sequenceDiagram
 ## 16.3 Separation of Duties
 
 - Pengelola pengguna dan pelaku transaksi dipisahkan lewat tipe principal (BR-AZ-003).
-- Pada korporasi dengan tepat dua admin, perubahan kewenangan salah satunya memerlukan bank-assisted, karena maker, signer, dan subjek harus tiga orang. Ini akibat yang disengaja.
-- Realm bank dengan dua admin memiliki batasan yang sama. Segera setelah bootstrap, admin ketiga perlu ditambahkan.
+- Maker dan signer administratif adalah orang yang berbeda (BR-AZ-017). Karena subjek juga tidak boleh terlibat, mengubah kewenangan seorang maker memerlukan maker lain, dan mengubah kewenangan seorang signer memerlukan signer lain.
+- Korporasi dapat mengurus semua adminnya sendiri bila memiliki dua maker dan dua signer. Di bawah itu, perubahan pada satu-satunya maker atau signer memerlukan bank-assisted. Mengelola Corporate User tetap cukup dengan satu maker dan satu signer.
+- Realm bank tidak memiliki pihak lain yang dapat membantu. Segera setelah bootstrap, maker kedua dan signer kedua perlu ditambahkan.
 
 ## 16.4 Perlindungan Data dan Audit
 
@@ -2051,13 +2065,13 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 | NFR-AZ-03 | Kinerja | `CheckPermissions` untuk 200 pengguna | p99 < 200 ms |
 | NFR-AZ-04 | Kinerja | Pengajuan dan persetujuan | p99 < 500 ms |
 | NFR-AZ-05 | Ketersediaan | RPC keputusan; gangguannya menghentikan seluruh aksi sensitif | 99,95% per bulan, setara Workflow |
-| NFR-AZ-06 | Skalabilitas | Jumlah pengguna dan pemeriksaan per detik | TBD (OQ-07) |
+| NFR-AZ-06 | Skalabilitas | Jumlah pengguna dan pemeriksaan per detik | TBD (OQ-04) |
 | NFR-AZ-07 | Konsistensi data | Perubahan yang di-commit terlihat pada pemeriksaan berikutnya | 100% |
 | NFR-AZ-08 | Konsistensi data | Event identitas dan korporasi diterapkan dalam kondisi normal | < 5 detik |
 | NFR-AZ-09 | Keamanan | Uji penetrasi mencakup eskalasi hak sendiri, lintas korporasi, dan RPC peran awal | Tidak ada temuan kritis atau tinggi yang terbuka |
 | NFR-AZ-10 | Auditabilitas | Setiap versi kewenangan memiliki penyebab dan rujukan | 100% |
 | NFR-AZ-11 | Maintainability | Setiap izin yang dipakai modul lain ada di katalog; diperiksa di CI | 100% |
-| NFR-AZ-12 | Backup, restore, dan disaster recovery | RPO, RTO, dan jadwal uji restore. Restore ke titik lama dapat menghidupkan hak yang sudah dicabut, sehingga perlu prosedur pemeriksaan | TBD (OQ-08) |
+| NFR-AZ-12 | Backup, restore, dan disaster recovery | RPO, RTO, dan jadwal uji restore. Restore ke titik lama dapat menghidupkan hak yang sudah dicabut, sehingga perlu prosedur pemeriksaan | TBD (OQ-05) |
 
 ## 17.1 Observabilitas Khusus Authority
 
@@ -2079,7 +2093,7 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 |---|---|---|---|---|---|---|
 | R-01 | Teknis | Authority menjadi titik kegagalan tunggal untuk aksi sensitif | Tinggi | Sedang | Tanpa ketergantungan sinkron, beberapa instance, dan alert | Platform Engineering |
 | R-02 | Keamanan | Isi peran keliru memberi hak berlebih kepada banyak orang | Tinggi | Rendah | Perubahan katalog lewat migrasi yang ditinjau Security | Security Architecture |
-| R-03 | Bisnis | Korporasi dengan dua admin sering membutuhkan bantuan bank | Sedang | Tinggi | Sarankan minimal tiga admin; pantau jumlah bank-assisted | Corporate Banking Operations |
+| R-03 | Bisnis | Korporasi dengan satu maker atau satu signer memerlukan bantuan bank saat orang itu diganti | Sedang | Tinggi | Sarankan dua maker dan dua signer; pantau jumlah bank-assisted | Corporate Banking Operations |
 | R-04 | Konsistensi data | Event suspensi terlambat, sehingga izin masih diberikan sesaat | Sedang | Rendah | Authentication mencabut sesi; pantau jeda konsumsi | Platform Engineering |
 | R-05 | Integrasi | Account Management belum ada, sehingga kewenangan rekening belum dapat dipakai | Sedang | Tinggi | Sepakati event §11.6 saat PRD Account disusun | Chief Architect |
 | R-06 | Integrasi | Nama izin di modul lain berbeda dari katalog | Sedang | Sedang | Pemeriksaan CI dan alert `UNKNOWN_PERMISSION` | Platform Engineering |
@@ -2098,7 +2112,7 @@ Seluruhnya berada di bounded context Authority.
 | F-002 | Kewenangan sementara dan delegasi | Aturan masa berlaku belum ada | Masa berlaku pada peran dan limit; selaras dengan F-006 PRD Workflow |
 | F-003 | Perubahan massal dan templat | Volume pengguna per korporasi belum diketahui | Satu pengajuan dengan banyak subjek |
 | F-004 | Tinjauan kewenangan berkala | Kebijakan periodenya belum ada | Histori per versi sudah tersedia |
-| F-005 | Kewenangan untuk API client | Menunggu keputusan host-to-host (OQ-04) | Tipe principal baru pada peran |
+| F-005 | Kewenangan untuk API client | Menunggu keputusan host-to-host (OQ-01) | Tipe principal baru pada peran |
 | F-006 | Keputusan lewat Mobile Approval | Alur web didahulukan | Endpoint keputusan sudah tidak bergantung pada portal |
 
 ---
@@ -2118,7 +2132,9 @@ Seluruhnya berada di bounded context Authority.
 | D-07 | Tidak ada yang dapat mengubah kewenangannya sendiri | Confirmed | BR-AZ-002 |
 | D-08 | Peran MVP bersifat bawaan dan tidak dapat diubah lewat aplikasi | Proposed | FR-ROL-001 |
 | D-09 | Tanpa limit atau akses rekening berarti ditolak | Proposed | BR-AZ-010 |
-| D-10 | Satu orang boleh memegang peran maker dan signer administratif | Pending | OQ-02 |
+| D-10 | Satu orang tidak boleh memegang peran maker dan signer administratif sekaligus | Confirmed | BR-AZ-017 |
+| D-11 | Limit pengguna berlaku untuk Maker dan Signer, tidak untuk Checker | Confirmed | BR-AZ-018 |
+| D-12 | Limit harian dihitung gabungan dari semua rekening | Confirmed | BR-AZ-019 |
 
 ## 20.2 Keputusan Arsitektur
 
@@ -2139,14 +2155,11 @@ Seluruhnya berada di bounded context Authority.
 
 | ID | Pertanyaan | Usulan sementara |
 |---|---|---|
-| OQ-01 | Apakah limit pengguna berlaku untuk Maker, Checker, dan Signer, atau hanya sebagian? | Maker dan Signer; Checker tidak |
-| OQ-02 | Bolehkah satu admin memegang `corporate_admin` dan `corporate_sysadmin` sekaligus? | Boleh; tetap tidak dapat memutuskan pengajuannya sendiri |
-| OQ-03 | Apakah limit harian pengguna dihitung per rekening atau untuk semua rekening? | Semua rekening, per tipe transaksi dan mata uang |
-| OQ-04 | Bolehkah API client memiliki kewenangan transaksi? | Tidak pada MVP, selaras dengan OQ-06 PRD Workflow |
-| OQ-05 | Perlukah pencabutan mendesak tanpa signer? | Tidak; suspensi identitas oleh Fraud sudah menghentikan seluruh hak |
-| OQ-06 | Berapa lama histori kewenangan disimpan? | Tidak dihapus sampai diputuskan Compliance |
-| OQ-07 | Berapa jumlah pengguna dan beban puncak pemeriksaan izin? | TBD |
-| OQ-08 | Berapa target RPO dan RTO? | TBD |
+| OQ-01 | Bolehkah API client memiliki kewenangan transaksi? | Tidak pada MVP, selaras dengan OQ-06 PRD Workflow |
+| OQ-02 | Perlukah pencabutan mendesak tanpa signer? | Tidak; suspensi identitas oleh Fraud sudah menghentikan seluruh hak |
+| OQ-03 | Berapa lama histori kewenangan disimpan? | Tidak dihapus sampai diputuskan Compliance |
+| OQ-04 | Berapa jumlah pengguna dan beban puncak pemeriksaan izin? | TBD |
+| OQ-05 | Berapa target RPO dan RTO? | TBD |
 
 ## 20.4 Penyesuaian yang Dibutuhkan di PRD Lain
 
@@ -2158,6 +2171,7 @@ PRD lain belum diubah untuk hal berikut:
 | Identity | §6.2, FR-BANK-004 | Sebutkan bahwa Authority juga memakai `IdentitySuspended`, `IdentityReactivated`, dan `BreakGlassBootstrapExecuted`, serta bahwa bootstrap dilanjutkan di Authority |
 | Identity | §7.4 | Kontrak `CheckPermission` sudah cocok; nama "Authorization" dapat disamakan menjadi Authority |
 | Workflow | OQ-05, §6.3 | Limit per pengguna dimiliki Authority; `CheckPermissions` sudah tersedia |
+| Workflow | §16.4 | Kalimat tentang seseorang yang memegang izin Corporate Admin dan SysAdmin sekaligus tidak berlaku lagi (BR-AZ-017) |
 
 ---
 
@@ -2166,6 +2180,7 @@ PRD lain belum diubah untuk hal berikut:
 | Versi | Tanggal | Penulis | Perubahan |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Draf awal |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan pemisahan peran maker dan signer (BR-AZ-017), limit untuk Maker dan Signer (BR-AZ-018), dan limit harian gabungan (BR-AZ-019) |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

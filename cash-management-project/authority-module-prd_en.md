@@ -1,7 +1,7 @@
 # Product Requirements Document
 ## Authority Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.1.0
+**Document Version:** 0.2.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-26
@@ -406,7 +406,7 @@ classDiagram
 
 ### UserAuthority
 **Consistency boundary:** all of one user's authority, replaced as a whole under one `version`.
-**Invariants:** roles match the principal type; limits and accounts only for `CORPORATE_USER`; the per-transaction limit does not exceed the daily limit; accounts belong to the same corporate.
+**Invariants:** roles match the principal type; never both an administrative maker and signer role; limits and accounts only for `CORPORATE_USER`; the per-transaction limit does not exceed the daily limit; accounts belong to the same corporate.
 **Why one aggregate:** the signer must see and approve the combination. A role without its limit, or a limit without its role, does not show the full risk.
 
 ### AuthorityChangeRequest
@@ -425,7 +425,7 @@ classDiagram
 | `AuthorityContent` | Roles, limits, and accounts as one complete content |
 | `PermissionCode` | `<module>.<object>.<action>` |
 | `PermissionScope` | `OWN_CORPORATE`, `ANY_CORPORATE`, `BANK` |
-| `AdminFunction` | `MAKER`, `SIGNER`, or empty; used to compute coverage |
+| `AdminFunction` | `MAKER`, `SIGNER`, or `NONE`; a user holds at most one function (BR-AZ-017) |
 | `AccessLevel` | `VIEW`, `TRANSACT` |
 | `ScopeKey` | `corporate_id` or `BANK` |
 | `ContentDigest` | SHA-256 of the canonical serialization (RFC 8785) of the `request_id` and request content |
@@ -496,7 +496,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-ASG-001: Changing a User's Authority
 **Priority:** Must · **Stage:** MVP · **Actor:** An authorized admin (maker)  
 **Description:** Sets one user's roles, limits, and accounts as one complete state. Revoking means sending a state without that right.  
-**Business rules:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004 · **User story:** US-AZ-001, US-AZ-003  
+**Business rules:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 · **User story:** US-AZ-001, US-AZ-003  
 **Preconditions:** The user is not deactivated; the maker is not that user.  
 **Main flow:**
 1. The maker selects a user and composes the new state.
@@ -505,13 +505,13 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 4. After approval, the state is replaced and `UserAuthorityChanged` is emitted.
 
 **Alternative flow:** An empty state revokes all authority.  
-**Exception flow:** Role does not match → `ERR-AZ-002`; user deactivated → `ERR-AZ-007`; no difference → `ERR-AZ-008`; the maker is the subject → `ERR-ACR-003`.  
+**Exception flow:** Role does not match → `ERR-AZ-002`; both administrative maker and signer roles → `ERR-AZ-011`; user deactivated → `ERR-AZ-007`; no difference → `ERR-AZ-008`; the maker is the subject → `ERR-ACR-003`.  
 **Postconditions:** The next permission check uses the new state.
 
 ### FR-ASG-002: Assigning Initial Roles
 **Priority:** Must · **Stage:** MVP · **Actor:** Corporate Module  
 **Description:** Applies initial admin roles at Corporate's request during onboarding. Dual control has already happened in Corporate [C].  
-**Business rules:** BR-AZ-003, BR-AZ-004, BR-AZ-012 · **User story:** US-AZ-004  
+**Business rules:** BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 · **User story:** US-AZ-004  
 **Preconditions:** The corporate has never received initial roles; the caller is Corporate.  
 **Main flow:**
 1. Corporate calls `AssignInitialRoles`.
@@ -520,7 +520,7 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 4. All roles are applied in one transaction.
 
 **Alternative flow:** The same `onboarding_id` and content are sent again → the same success result. `IdentityCreated` not received yet → `ERR-AZ-010`, retryable.  
-**Exception flow:** The corporate already received initial roles from another onboarding → `ERR-AZ-009`; the composition does not meet coverage → `ERR-AZ-006`.  
+**Exception flow:** The corporate already received initial roles from another onboarding → `ERR-AZ-009`; one admin receives both roles → `ERR-AZ-011`; the composition does not meet coverage → `ERR-AZ-006`.  
 **Postconditions:** The corporate is `COVERED`.
 
 ### FR-ASG-003: Bank Assistance
@@ -540,17 +540,17 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-ASG-004: Bank Role Bootstrap
 **Priority:** Must · **Stage:** MVP · **Actor:** Operations staff  
 **Description:** Gives roles to the first bank admins, completing Identity's break-glass procedure (FR-BANK-004 of the Identity PRD).  
-**Business rules:** BR-AZ-004, BR-AZ-014 · **User story:** US-AZ-006  
+**Business rules:** BR-AZ-004, BR-AZ-014, BR-AZ-017 · **User story:** US-AZ-006  
 **Preconditions:** The bank realm is not `COVERED`; written approval from two officers is available.  
 **Main flow:**
 1. Staff run the `bootstrap-bank-roles` command inside the container.
 2. The system verifies that both identities are `BANK_ADMINISTRATOR` created by Identity's break-glass.
-3. Both receive `bank_maker` and `bank_signer`.
+3. Staff specify who receives `bank_maker` and who receives `bank_signer`.
 4. `BankRolesBootstrapped` is emitted and the security team is alerted.
 
 **Alternative flow:** —  
 **Exception flow:** The bank realm is already `COVERED` → the command refuses to run.  
-**Postconditions:** Two bank admins can check each other's work.
+**Postconditions:** The bank realm has one maker and one signer, and can then add other admins through the normal flow.
 
 ### FR-ASG-005: Automatic Revocation
 **Priority:** Must · **Stage:** MVP · **Actor:** System  
@@ -586,14 +586,14 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-LIM-001: Setting User Limits
 **Priority:** Must · **Stage:** MVP · **Actor:** An authorized admin (maker)  
 **Description:** Sets per-transaction and daily limits per transaction type and currency, as part of FR-ASG-001.  
-**Business rules:** BR-AZ-003, BR-AZ-009, BR-AZ-010 · **User story:** US-AZ-009  
+**Business rules:** BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-018, BR-AZ-019 · **User story:** US-AZ-009  
 **Preconditions:** The subject is a `CORPORATE_USER`.  
 **Main flow:**
 1. The maker enters limits for each transaction type the user may work on.
 2. The system validates amounts and duplicates.
 3. The request flow runs.
 
-**Alternative flow:** A transaction role without limits: accepted with the `NO_LIMITS` warning, but actions that require a limit will be denied.  
+**Alternative flow:** `payment_maker` or `payment_signer` without limits: accepted with the `NO_LIMITS` warning, but actions that require a limit will be denied.  
 **Exception flow:** Invalid amount or repeated pair → `ERR-AZ-004`; the subject is not a `CORPORATE_USER` → `ERR-AZ-003`.  
 **Postconditions:** A user limit may exceed the corporate limit; the smaller one applies.
 
@@ -744,15 +744,15 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 ### FR-DEC-003: Checking Transaction Authority
 **Priority:** Must · **Stage:** MVP · **Actor:** Transaction Module  
 **Description:** Answers permission, limit, and account access for one transaction action in one call.  
-**Business rules:** BR-AZ-007, BR-AZ-009, BR-AZ-010 · **User story:** US-AZ-012  
+**Business rules:** BR-AZ-007, BR-AZ-009, BR-AZ-010, BR-AZ-018 · **User story:** US-AZ-012  
 **Preconditions:** The caller is registered for this RPC.  
 **Main flow:**
 1. Check the permission as in FR-DEC-001.
 2. Check `TRANSACT` access to the source account.
-3. Fetch the limit for the transaction type and currency.
+3. For Maker and Signer, fetch the limit by transaction type and currency.
 4. Return the decision, limits, and `authority_version`.
 
-**Alternative flow:** Checker actions do not use a limit [P], OQ-01.  
+**Alternative flow:** Limits apply to Maker and Signer actions. Checker actions do not use a limit [C], BR-AZ-018.  
 **Exception flow:** Denied with reason `NO_PERMISSION`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`, or `IDENTITY_NOT_ACTIVE`.  
 **Postconditions:** Transaction compares the amount with the user and corporate limits, then checks the assignment in Workflow.
 
@@ -804,13 +804,16 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 | BR-AZ-014 | The bootstrap runs only when the bank realm is not `COVERED` | [P] |
 | BR-AZ-015 | Decisions use Authority's data, not the `roles` claim in the token | [C] |
 | BR-AZ-016 | Approval and rejection require AAL2 | [P] |
-| BR-AZ-017 | One person may hold both maker and signer roles, but still cannot decide their own request | [P], OQ-02 |
+| BR-AZ-017 | One person must not hold both administrative maker and signer roles, in a corporate or in the bank realm | [C] |
+| BR-AZ-018 | User limits apply to transaction Makers and Signers, not to Checkers | [C] |
+| BR-AZ-019 | The daily limit is counted across all accounts combined, per transaction type and currency | [C] |
 
 ## 8.9 Role Combinations
 
 | Combination | Allowed? | Reason |
 |---|---|---|
-| `corporate_admin` + `corporate_sysadmin` | Yes [P] | BR-AZ-017; with two admins, each can cover for the other |
+| `corporate_admin` + `corporate_sysadmin` | No [C] | BR-AZ-017; administrative makers and signers are different people |
+| `bank_maker` + `bank_signer` | No [C] | BR-AZ-017 |
 | `corporate_*` + `payment_*` | No [C] | Different principal types; the person needs two identities |
 | `payment_maker` + `payment_signer` | Yes, as permissions | Workflow forbids both on the same transaction [C] |
 | `payment_checker` + `payment_signer` | Yes [C] | Allowed by the Workflow PRD |
@@ -828,7 +831,7 @@ All user stories belong to the Authority bounded context.
 
 **Description:** The user exists in Identity and has no authority yet.  
 **Requirements:** FR-ROL-001, FR-ASG-001, FR-CHG-001  
-**Business rules:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-011  
+**Business rules:** BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-011, BR-AZ-017  
 **Dependencies:** Identity (`IdentityCreated`)
 
 **Acceptance Criteria:**
@@ -837,6 +840,7 @@ All user stories belong to the Authority bounded context.
 
 **Negative scenarios:**
 - Giving `payment_maker` to an admin → `ERR-AZ-002`.
+- Giving `corporate_admin` and `corporate_sysadmin` to one person → `ERR-AZ-011`.
 - Another corporate's user → `ERR-AZ-001`.
 - Submitting for oneself → `ERR-ACR-003`.
 
@@ -894,25 +898,26 @@ All user stories belong to the Authority bounded context.
 
 **Description:** Carried out by two Bank Administrators.  
 **Requirements:** FR-ASG-003, FR-ASG-006  
-**Business rules:** BR-AZ-001, BR-AZ-013  
+**Business rules:** BR-AZ-001, BR-AZ-013, BR-AZ-017  
 **Dependencies:** Notification
 
 **Acceptance Criteria:**
-- **Given** a corporate is `AT_RISK`, **When** the bank maker and signer give `corporate_sysadmin` to a remaining admin, **Then** the status returns to `COVERED` if there is another maker, and the corporate admins are notified.
+- **Given** a corporate is `AT_RISK` because its only signer left, and a new admin has been created in Identity, **When** the bank maker and signer give `corporate_sysadmin` to the new admin, **Then** the status returns to `COVERED` and the corporate admins are notified.
 
 **Negative scenarios:**
 - Without a letter number → `ERR-ACR-011`.
+- Adding `corporate_sysadmin` to the remaining maker without revoking `corporate_admin` → `ERR-AZ-011`.
 
 ## US-AZ-006 — Setting Up the First Bank Admins
 **As an** Operations officer, **I want** to give roles to the two bank admins created by break-glass, **so that** the platform can start being used.
 
 **Description:** Not available through an API.  
 **Requirements:** FR-ASG-004  
-**Business rules:** BR-AZ-014  
+**Business rules:** BR-AZ-014, BR-AZ-017  
 **Dependencies:** Identity (FR-BANK-004)
 
 **Acceptance Criteria:**
-- **Given** the bank realm has no role holders, **When** the command is run with a written approval number, **Then** both admins receive `bank_maker` and `bank_signer`, and an alert is sent.
+- **Given** the bank realm has no role holders, **When** the command is run with a written approval number, **Then** one admin receives `bank_maker`, the other `bank_signer`, and an alert is sent.
 
 **Negative scenarios:**
 - The bank realm is already `COVERED` → the command refuses.
@@ -951,11 +956,12 @@ All user stories belong to the Authority bounded context.
 
 **Description:** Limits are set per transaction type and currency.  
 **Requirements:** FR-LIM-001  
-**Business rules:** BR-AZ-003, BR-AZ-009, BR-AZ-010  
+**Business rules:** BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-019  
 **Dependencies:** Transaction, Corporate
 
 **Acceptance Criteria:**
 - **Given** Budi's limit is IDR 500 million and the corporate limit is IDR 1 billion, **When** Budi creates a transaction of IDR 600 million, **Then** Transaction refuses it based on Budi's limit.
+- **Given** Budi's daily limit is IDR 2 billion and Budi has sent IDR 1.5 billion from account A, **When** Budi sends IDR 600 million from account B, **Then** Transaction refuses it because usage across all accounts is combined.
 
 **Negative scenarios:**
 - A per-transaction limit above the daily limit → `ERR-AZ-004`.
@@ -996,14 +1002,15 @@ All user stories belong to the Authority bounded context.
 
 **Description:** Called when creating, checking, and signing a transaction.  
 **Requirements:** FR-DEC-003  
-**Business rules:** BR-AZ-009, BR-AZ-010  
+**Business rules:** BR-AZ-009, BR-AZ-010, BR-AZ-018  
 **Dependencies:** Transaction, Workflow
 
 **Acceptance Criteria:**
 - **Given** the user meets all three, **When** `CheckTransactionAuthority` is called, **Then** the answer is allow with the limit and `authority_version`.
+- **Given** a Checker has no limit, **When** the check action is asked, **Then** the answer is allow if permission and account access are met.
 
 **Negative scenarios:**
-- No limit for that currency → denied with `NO_LIMIT`.
+- No Maker or Signer limit for that currency → denied with `NO_LIMIT`.
 
 ## US-AZ-013 — Including Roles in Tokens
 **As an** Authentication Module, **I want** to fetch role names when issuing a token, **so that** the gateway can filter access early.
@@ -1056,13 +1063,13 @@ All user stories belong to the Authority bounded context.
 | FR-ROL-001 | Must | US-AZ-001 | BR-AZ-003, BR-AZ-015 |
 | FR-ROL-002 | Must | US-AZ-015 | BR-AZ-011 |
 | FR-ROL-003 | Should | US-AZ-015 | BR-AZ-011 |
-| FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004 |
-| FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012 |
+| FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 |
+| FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 |
 | FR-ASG-003 | Must | US-AZ-005 | BR-AZ-001, BR-AZ-002, BR-AZ-013 |
-| FR-ASG-004 | Must | US-AZ-006 | BR-AZ-004, BR-AZ-014 |
+| FR-ASG-004 | Must | US-AZ-006 | BR-AZ-004, BR-AZ-014, BR-AZ-017 |
 | FR-ASG-005 | Must | US-AZ-007 | BR-AZ-007, BR-AZ-008 |
 | FR-ASG-006 | Must | US-AZ-003, US-AZ-005, US-AZ-008 | BR-AZ-004, BR-AZ-005 |
-| FR-LIM-001 | Must | US-AZ-009 | BR-AZ-003, BR-AZ-009, BR-AZ-010 |
+| FR-LIM-001 | Must | US-AZ-009 | BR-AZ-003, BR-AZ-009, BR-AZ-010, BR-AZ-018, BR-AZ-019 |
 | FR-ACC-001 | Should | US-AZ-010 | BR-AZ-003, BR-AZ-010 |
 | FR-ACC-002 | Should | US-AZ-010 | BR-AZ-008 |
 | FR-CHG-001 | Must | US-AZ-001 | BR-AZ-001, BR-AZ-002, BR-AZ-006 |
@@ -1073,7 +1080,7 @@ All user stories belong to the Authority bounded context.
 | FR-CHG-006 | Must | US-AZ-014 | BR-AZ-006 |
 | FR-DEC-001 | Must | US-AZ-011 | BR-AZ-007, BR-AZ-011, BR-AZ-015 |
 | FR-DEC-002 | Should | US-AZ-011 | BR-AZ-011 |
-| FR-DEC-003 | Must | US-AZ-012 | BR-AZ-007, BR-AZ-009, BR-AZ-010 |
+| FR-DEC-003 | Must | US-AZ-012 | BR-AZ-007, BR-AZ-009, BR-AZ-010, BR-AZ-018 |
 | FR-DEC-004 | Must | US-AZ-013 | BR-AZ-015 |
 | FR-AUD-001 | Must | US-AZ-015 | BR-AZ-011, BR-AZ-016 |
 
@@ -1240,6 +1247,7 @@ Permission names follow the owning module's PRD. The `transaction.payment.*` per
 | `ERR-AZ-008` | No difference from the authority in effect |
 | `ERR-AZ-009` | Initial roles for this corporate have already been assigned |
 | `ERR-AZ-010` | Identity not received yet (`IDENTITY_NOT_PROJECTED`); try again |
+| `ERR-AZ-011` | A user must not hold both administrative maker and signer roles |
 | `ERR-ACR-001` | Request not found or outside the caller's scope |
 | `ERR-ACR-002` | A maker cannot decide their own request |
 | `ERR-ACR-003` | The subject cannot be maker or signer |
@@ -1263,10 +1271,10 @@ All paths start with `/api/v1/authority`. The corporate comes from the token.
 | API-AZ-03 | `GET /users` | Authority list. Query: `role`, `principal_type`, `authority_status`, `page`, `page_size` (max. 100) | `authority.user.read` | — |
 | API-AZ-04 | `GET /users/{identity_id}` | One user's authority | `authority.user.read` | `ERR-AZ-001` |
 | API-AZ-05 | `GET /users/{identity_id}/history` | History. Query: `page`, `page_size` | `authority.user.read` | `ERR-AZ-001` |
-| API-AZ-06 | `POST /change-requests` | Submit a change | `authority.change.submit` | `ERR-AZ-001..008`, `ERR-ACR-003`, `ERR-ACR-010` |
+| API-AZ-06 | `POST /change-requests` | Submit a change | `authority.change.submit` | `ERR-AZ-001..008`, `ERR-AZ-011`, `ERR-ACR-003`, `ERR-ACR-010` |
 | API-AZ-07 | `GET /change-requests` | List. Query: `status`, `subject_identity_id`, `mine`, `actionable`, `page`, `page_size` | `authority.user.read` | — |
 | API-AZ-08 | `GET /change-requests/{request_id}` | Differences, warnings, and digest | `authority.user.read` | `ERR-ACR-001` |
-| API-AZ-09 | `POST /change-requests/{request_id}/approve` | Approve and apply | `authority.change.approve` | `ERR-ACR-001..007`, `ERR-ACR-009`, `ERR-AZ-002..007` |
+| API-AZ-09 | `POST /change-requests/{request_id}/approve` | Approve and apply | `authority.change.approve` | `ERR-ACR-001..007`, `ERR-ACR-009`, `ERR-AZ-002..007`, `ERR-AZ-011` |
 | API-AZ-10 | `POST /change-requests/{request_id}/reject` | Reject. Body: `reason` | `authority.change.approve` | `ERR-ACR-001..004`, `ERR-ACR-006`, `ERR-ACR-009` |
 | API-AZ-11 | `POST /change-requests/{request_id}/cancel` | Cancel. Body `{}` | `authority.change.submit` | `ERR-ACR-001`, `ERR-ACR-004` |
 
@@ -1406,7 +1414,7 @@ Accepts only tokens whose `aud` is the Bank Administration Portal. All paths sta
 | `CheckPermissions` | Workflow | `identity_ids[]`, `action`, `corporate_id`, `attributes` | `results[]` (`identity_id`, `allowed`, `reason`) | [P] |
 | `CheckTransactionAuthority` | Transaction | `identity_id`, `corporate_id`, `action`, `transaction_type`, `currency`, `account_id` | `allowed`, `reason`, `per_transaction`, `daily`, `authority_version` | [P] |
 | `GetRoles` | Authentication | `identity_id` | `roles[]` | [P] |
-| `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Success; errors `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010` | [P] |
+| `AssignInitialRoles` | Corporate | `onboarding_id`, `corporate_id`, `assignments[]` (`identity_id`, `role`), `maker_identity_id`, `signer_identity_id` | Success; errors `ERR-AZ-002`, `ERR-AZ-006`, `ERR-AZ-009`, `ERR-AZ-010`, `ERR-AZ-011` | [P] |
 
 Denial reasons: `UNKNOWN_IDENTITY`, `IDENTITY_NOT_ACTIVE`, `CORPORATE_NOT_ACTIVE`, `UNKNOWN_PERMISSION`, `NO_PERMISSION`, `OUT_OF_SCOPE`, `NO_LIMIT`, `NO_ACCOUNT_ACCESS`. Reasons are only for the caller's logs and are not shown to users.
 
@@ -1458,8 +1466,8 @@ CREATE TABLE roles (
     name            VARCHAR(100) NOT NULL,
     description     TEXT NOT NULL DEFAULT '',
     principal_type  VARCHAR(32) NOT NULL CHECK (principal_type IN ('BANK_ADMINISTRATOR', 'CORPORATE_ADMIN', 'CORPORATE_USER')),
-    admin_function  VARCHAR(8) CHECK (admin_function IN ('MAKER', 'SIGNER')),   -- NULL when not an administrative maker-signer role
-    UNIQUE (code, principal_type)
+    admin_function  VARCHAR(8) NOT NULL DEFAULT 'NONE' CHECK (admin_function IN ('MAKER', 'SIGNER', 'NONE')),
+    UNIQUE (code, principal_type, admin_function)
 );
 
 CREATE TABLE permissions (
@@ -1509,7 +1517,7 @@ CREATE INDEX idx_account_corporate ON account_projections(corporate_id);
 ```
 
 ### user_authorities, user_roles, user_limits, user_accounts
-**Purpose:** the authority in effect. `principal_type` is copied so the database refuses roles that do not match. **Invariants:** roles match the principal type; limits and accounts only for `CORPORATE_USER`.
+**Purpose:** the authority in effect. `principal_type` and `admin_function` are copied so the database refuses roles that do not match or must not be combined. **Invariants:** roles match the principal type; limits and accounts only for `CORPORATE_USER`.
 
 ```sql
 CREATE TABLE user_authorities (
@@ -1525,11 +1533,14 @@ CREATE TABLE user_roles (
     identity_id     UUID NOT NULL,
     principal_type  VARCHAR(32) NOT NULL,
     role_code       VARCHAR(32) NOT NULL,
+    admin_function  VARCHAR(8) NOT NULL,           -- copied from roles, kept correct by the foreign key
     assigned_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (identity_id, role_code),
     FOREIGN KEY (identity_id, principal_type) REFERENCES user_authorities(identity_id, principal_type),
-    FOREIGN KEY (role_code, principal_type) REFERENCES roles(code, principal_type)
+    FOREIGN KEY (role_code, principal_type, admin_function) REFERENCES roles(code, principal_type, admin_function)
 );
+-- one administrative function per person (BR-AZ-017)
+CREATE UNIQUE INDEX uq_user_admin_function ON user_roles(identity_id) WHERE admin_function <> 'NONE';
 CREATE INDEX idx_user_roles_role ON user_roles(role_code);
 
 CREATE TABLE user_limits (
@@ -1659,7 +1670,7 @@ Dashed lines are logical relationships without a foreign key.
 - `identity_id`, `corporate_id`, and `account_id` come from their owners' events; there are no cross-database foreign keys.
 - Revoked roles, limits, and accounts are deleted from the tables in effect; their trail is in `authority_history`.
 - On `IdentityAnonymized` there is no personal data to erase, because Authority stores only IDs.
-- The history retention period is not decided yet (OQ-06).
+- The history retention period is not decided yet (OQ-03).
 - Role catalog changes are migrations reviewed by Security. New permissions are added before the module that uses them.
 
 ---
@@ -1736,8 +1747,10 @@ Other modules must not build a copy of authority from these events to decide per
 
 ```json
 {
-  "identity_ids": ["5b1e0c1a-0021-4c1e-9a10-000000000021", "5b1e0c1a-0022-4c1e-9a10-000000000022"],
-  "roles": ["bank_maker", "bank_signer"],
+  "assignments": [
+    { "identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021", "role": "bank_maker" },
+    { "identity_id": "5b1e0c1a-0022-4c1e-9a10-000000000022", "role": "bank_signer" }
+  ],
   "approval_ref": "SK/IT-SEC/2026/001"
 }
 ```
@@ -1986,11 +1999,11 @@ sequenceDiagram
     OP->>ID: bootstrap-bank-admins (approval number)
     ID->>KF: IdentityCreated ×2, BreakGlassBootstrapExecuted
     KF->>AZ: Project and record eligibility
-    OP->>AZ: bootstrap-bank-roles (approval number)
+    OP->>AZ: bootstrap-bank-roles (maker, signer, approval number)
     alt Bank realm already COVERED
         AZ-->>OP: Refused
     else Not COVERED
-        AZ->>AZ: Give bank_maker and bank_signer to both
+        AZ->>AZ: Give bank_maker to one admin, bank_signer to the other
         AZ->>KF: BankRolesBootstrapped
         AZ-->>OP: Done
     end
@@ -2028,8 +2041,9 @@ sequenceDiagram
 ## 16.3 Separation of Duties
 
 - User managers and transaction performers are separated by principal type (BR-AZ-003).
-- In a corporate with exactly two admins, changing one admin's authority needs bank assistance, because maker, signer, and subject must be three people. This is a deliberate consequence.
-- A bank realm with two admins has the same constraint. A third admin should be added soon after the bootstrap.
+- Administrative makers and signers are different people (BR-AZ-017). Because the subject also cannot take part, changing a maker's authority needs another maker, and changing a signer's authority needs another signer.
+- A corporate can manage all of its own admins when it has two makers and two signers. Below that, changing the only maker or signer needs bank assistance. Managing Corporate Users still needs only one maker and one signer.
+- The bank realm has no other party that can help. A second maker and a second signer should be added soon after the bootstrap.
 
 ## 16.4 Data Protection and Audit
 
@@ -2051,13 +2065,13 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 | NFR-AZ-03 | Performance | `CheckPermissions` for 200 users | p99 < 200 ms |
 | NFR-AZ-04 | Performance | Submission and approval | p99 < 500 ms |
 | NFR-AZ-05 | Availability | Decision RPCs; an outage stops every sensitive action | 99.95% per month, same as Workflow |
-| NFR-AZ-06 | Scalability | Number of users and checks per second | TBD (OQ-07) |
+| NFR-AZ-06 | Scalability | Number of users and checks per second | TBD (OQ-04) |
 | NFR-AZ-07 | Data consistency | Committed changes are visible in the next check | 100% |
 | NFR-AZ-08 | Data consistency | Identity and corporate events applied under normal conditions | < 5 seconds |
 | NFR-AZ-09 | Security | Penetration tests cover self-escalation, cross-corporate access, and the initial roles RPC | No open critical or high findings |
 | NFR-AZ-10 | Auditability | Every authority version has a cause and reference | 100% |
 | NFR-AZ-11 | Maintainability | Every permission used by other modules is in the catalog; checked in CI | 100% |
-| NFR-AZ-12 | Backup, restore, and disaster recovery | RPO, RTO, and restore test schedule. Restoring to an old point can bring back revoked rights, so a review procedure is needed | TBD (OQ-08) |
+| NFR-AZ-12 | Backup, restore, and disaster recovery | RPO, RTO, and restore test schedule. Restoring to an old point can bring back revoked rights, so a review procedure is needed | TBD (OQ-05) |
 
 ## 17.1 Authority-Specific Observability
 
@@ -2079,7 +2093,7 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 |---|---|---|---|---|---|---|
 | R-01 | Technical | Authority becomes a single point of failure for sensitive actions | High | Medium | No synchronous dependencies, several instances, and alerts | Platform Engineering |
 | R-02 | Security | Wrong role content gives excessive rights to many people | High | Low | Catalog changes through migrations reviewed by Security | Security Architecture |
-| R-03 | Business | Corporates with two admins often need bank help | Medium | High | Recommend at least three admins; monitor the number of bank-assisted cases | Corporate Banking Operations |
+| R-03 | Business | Corporates with one maker or one signer need bank help when that person is replaced | Medium | High | Recommend two makers and two signers; monitor the number of bank-assisted cases | Corporate Banking Operations |
 | R-04 | Data consistency | A suspension event is late, so permission is still granted briefly | Medium | Low | Authentication revokes sessions; monitor consumption lag | Platform Engineering |
 | R-05 | Integration | Account Management does not exist, so account authority cannot be used yet | Medium | High | Agree on the §11.6 events when the Account PRD is written | Chief Architect |
 | R-06 | Integration | Permission names in other modules differ from the catalog | Medium | Medium | CI check and `UNKNOWN_PERMISSION` alert | Platform Engineering |
@@ -2098,7 +2112,7 @@ All items belong to the Authority bounded context.
 | F-002 | Temporary authority and delegation | No validity rules yet | Validity periods on roles and limits; aligned with F-006 of the Workflow PRD |
 | F-003 | Bulk changes and templates | Users per corporate are not known yet | One request with many subjects |
 | F-004 | Periodic access reviews | No review period policy yet | Per-version history already exists |
-| F-005 | Authority for API clients | Waiting for the host-to-host decision (OQ-04) | A new principal type on roles |
+| F-005 | Authority for API clients | Waiting for the host-to-host decision (OQ-01) | A new principal type on roles |
 | F-006 | Decisions through Mobile Approval | The web flow comes first | Decision endpoints already do not depend on the portal |
 
 ---
@@ -2118,7 +2132,9 @@ All items belong to the Authority bounded context.
 | D-07 | Nobody can change their own authority | Confirmed | BR-AZ-002 |
 | D-08 | MVP roles are predefined and cannot be changed through the application | Proposed | FR-ROL-001 |
 | D-09 | No limit or account access means denied | Proposed | BR-AZ-010 |
-| D-10 | One person may hold both administrative maker and signer roles | Pending | OQ-02 |
+| D-10 | One person must not hold both administrative maker and signer roles | Confirmed | BR-AZ-017 |
+| D-11 | User limits apply to Makers and Signers, not Checkers | Confirmed | BR-AZ-018 |
+| D-12 | The daily limit is counted across all accounts combined | Confirmed | BR-AZ-019 |
 
 ## 20.2 Architectural Decisions
 
@@ -2139,14 +2155,11 @@ All items belong to the Authority bounded context.
 
 | ID | Question | Interim proposal |
 |---|---|---|
-| OQ-01 | Do user limits apply to Maker, Checker, and Signer, or only some of them? | Maker and Signer; not Checker |
-| OQ-02 | May one admin hold both `corporate_admin` and `corporate_sysadmin`? | Yes; they still cannot decide their own request |
-| OQ-03 | Is the user's daily limit counted per account or across all accounts? | Across all accounts, per transaction type and currency |
-| OQ-04 | May API clients have transaction authority? | Not in the MVP, in line with OQ-06 of the Workflow PRD |
-| OQ-05 | Is urgent revocation without a signer needed? | No; identity suspension by Fraud already stops all rights |
-| OQ-06 | How long is authority history kept? | Not deleted until Compliance decides |
-| OQ-07 | What are the number of users and the peak permission check load? | TBD |
-| OQ-08 | What are the RPO and RTO targets? | TBD |
+| OQ-01 | May API clients have transaction authority? | Not in the MVP, in line with OQ-06 of the Workflow PRD |
+| OQ-02 | Is urgent revocation without a signer needed? | No; identity suspension by Fraud already stops all rights |
+| OQ-03 | How long is authority history kept? | Not deleted until Compliance decides |
+| OQ-04 | What are the number of users and the peak permission check load? | TBD |
+| OQ-05 | What are the RPO and RTO targets? | TBD |
 
 ## 20.4 Changes Needed in Other PRDs
 
@@ -2158,6 +2171,7 @@ The other PRDs have not been changed for the following:
 | Identity | §6.2, FR-BANK-004 | State that Authority also uses `IdentitySuspended`, `IdentityReactivated`, and `BreakGlassBootstrapExecuted`, and that the bootstrap continues in Authority |
 | Identity | §7.4 | The `CheckPermission` contract already matches; the name "Authorization" can be aligned to Authority |
 | Workflow | OQ-05, §6.3 | Per-user limits belong to Authority; `CheckPermissions` is now available |
+| Workflow | §16.4 | The sentence about a person holding both Corporate Admin and SysAdmin permissions no longer applies (BR-AZ-017) |
 
 ---
 
@@ -2166,6 +2180,7 @@ The other PRDs have not been changed for the following:
 | Version | Date | Author | Changes |
 |---|---|---|---|
 | 0.1.0 | 2026-12-26 | Platform Architecture Team | Initial draft |
+| 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the separation of maker and signer roles (BR-AZ-017), limits for Makers and Signers (BR-AZ-018), and the combined daily limit (BR-AZ-019) |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
