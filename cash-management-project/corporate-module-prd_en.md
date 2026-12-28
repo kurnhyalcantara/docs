@@ -1,10 +1,10 @@
 # Product Requirements Document
 ## Corporate Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.4.0
+**Document Version:** 0.5.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-26
+**Date:** 2026-12-28
 **Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD), `authentication-module-prd_en.md` (Authentication Module PRD), `workflow-module-prd_en.md` (Workflow Module PRD)
 
 ---
@@ -458,7 +458,7 @@ Approval changes the request and its subject in one database transaction. This d
 | `OnboardingRepository` | Port | Fetch onboardings that are ready to continue |
 | `ChangeRequestRepository` | Port | Save, lock, and search requests |
 | `DraftRepository` | Port | Save, fetch, and delete one maker's drafts |
-| `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC to Identity and Authority; encryption through Vault |
+| `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC to Identity and Authority; personal data encryption (AES-256-GCM, AD-05) |
 
 Domain events are detailed in §13 and lifecycles in §14.
 
@@ -1210,7 +1210,6 @@ flowchart TB
         DB[("PostgreSQL<br/>corporate")]
     end
     RD[("Redis")]
-    VT["Vault"]
     KF{{"Kafka"}}
     IDS["Identity Service"]
     AZS["Authority Service"]
@@ -1219,7 +1218,6 @@ flowchart TB
     KG -->|REST| API
     API --> DB
     API -->|"response catalog"| RD
-    API -->|"encryption"| VT
     API -->|outbox relay| KF
     API -->|gRPC| IDS
     API -->|gRPC| AZS
@@ -1249,7 +1247,7 @@ flowchart TB
     subgraph R["repository"]
         R1["postgres, outbox"]
         R2["grpcclient: Identity, Authority"]
-        R3["vault"]
+        R3["crypto"]
     end
     H --> U1
     H --> U3
@@ -1663,7 +1661,7 @@ Amounts are sent as decimal strings. New callers, such as Product License, are a
 
 - A PostgreSQL database dedicated to the Corporate Service; other modules do not access it.
 - UUID primary keys; foreign keys only within this database. IDs from other modules are stored as plain values.
-- Columns ending in `_enc` are encrypted through Vault because they hold personal data.
+- Columns ending in `_enc` are encrypted by the service with AES-256-GCM because they hold personal data (§16.3).
 - No hard deletes on corporates, requests, onboardings, and history; only drafts are permanently deleted. Addresses, contacts, and limits are replaced as a whole; old values remain in the requests.
 - `version` for optimistic locking, and row locks at decision time.
 
@@ -2330,7 +2328,9 @@ sequenceDiagram
 
 ## 16.3 Data Protection
 
-- Names, emails, and phone numbers are encrypted in `_enc` columns through Vault; connections use TLS per the Platform Conventions.
+- Names, emails, and phone numbers are encrypted in `_enc` columns; connections use TLS per the Platform Conventions.
+- Encryption uses AES-256-GCM inside the service, behind `CryptoPort` (AD-05). Each ciphertext carries its key ID and is bound to its column and row, so it cannot be opened after being moved elsewhere.
+- Keys are kept in the service configuration file, which is not committed. A new key becomes active without re-encrypting old data; old keys are kept while any data still uses them.
 - Events, logs, and history contain no personal data (BR-CORP-013).
 - Initial admin data is erased from Corporate once it is no longer needed (FR-AUD-002).
 - The digest is computed together with the `request_id` so personal values cannot be guessed by matching hashes.
@@ -2384,6 +2384,7 @@ Figures without another note are proposed targets [P], not SLAs. Values without 
 | R-06 | Operational | Limits not set, so a new corporate's transactions are refused | Medium | Medium | A `NO_LIMITS` warning when the registration is reviewed | Corporate Banking Operations |
 | R-07 | Security | Two insiders collude | High | Low | History and events to Audit; residual risk accepted | CISO |
 | R-08 | Operational | Urgent suspension delayed while waiting for a signer | High | Medium | Decide OQ-05; meanwhile Fraud suspends identities one by one | Fraud, Corporate Banking Operations |
+| R-09 | Security | The encryption key leaks with the configuration file, or is lost so personal data cannot be opened | High | Low | File not committed and access restricted, a separate key backup, key rotation; F-007 | Security Architecture |
 
 ---
 
@@ -2399,6 +2400,7 @@ All items belong to the Corporate bounded context.
 | F-004 | Emergency suspension without a signer | Waiting for OQ-05 | A mandatory after-the-fact review |
 | F-005 | Monthly, temporary, and hourly limits | No rules yet | Add columns and validity periods to limits |
 | F-006 | More than one signer | Fixed at one signer | `required_signers` already exists in the contract |
+| F-007 | Encryption keys in Vault | Vault is not available in the infrastructure yet | A new `CryptoPort` adapter; re-encrypt existing `_enc` data |
 
 ---
 
@@ -2427,6 +2429,7 @@ All items belong to the Corporate bounded context.
 | AD-02 | Initial admin data is sent through gRPC | Kafka: keeps personal data in the event log | Proposed |
 | AD-03 | Approval and application in one transaction | A separate approval service: may be approved but not in effect | Proposed |
 | AD-04 | Status events carry the full state | Only the changes: consumers must receive every event | Proposed |
+| AD-05 | Personal data is encrypted in the service with AES-256-GCM, with keys in the configuration file | Vault, as in the Platform Conventions: not available in the infrastructure yet; see F-007 | Confirmed |
 
 ## 20.3 Assumptions and Open Questions
 
@@ -2472,6 +2475,7 @@ All of the following changes were applied on 2026-12-26.
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Draft saving (FR-CHG-007); Authority consumes status events |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Confirmed that product licensing is not part of onboarding (D-10) |
 | 0.4.0 | 2026-12-26 | Platform Architecture Team | The changes in the Identity, Authentication, Workflow, and Platform Conventions PRDs have been applied |
+| 0.5.0 | 2026-12-28 | Platform Architecture Team | `_enc` columns are encrypted in the service with AES-256-GCM instead of Vault (AD-05, R-09, F-007) |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

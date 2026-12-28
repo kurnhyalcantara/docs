@@ -1,10 +1,10 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Corporate — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.4.0
+**Versi Dokumen:** 0.5.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-26
+**Tanggal:** 2026-12-28
 **Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `workflow-module-prd_id.md` (PRD Modul Workflow)
 
 ---
@@ -458,7 +458,7 @@ Persetujuan mengubah pengajuan dan subjeknya dalam satu transaksi basis data. In
 | `OnboardingRepository` | Port | Ambil onboarding yang siap dilanjutkan |
 | `ChangeRequestRepository` | Port | Simpan, kunci, dan cari pengajuan |
 | `DraftRepository` | Port | Simpan, ambil, dan hapus draf milik satu maker |
-| `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC ke Identity dan Authority; enkripsi lewat Vault |
+| `IdentityPort`, `AuthorityPort`, `CryptoPort` | Port | gRPC ke Identity dan Authority; enkripsi data pribadi (AES-256-GCM, AD-05) |
 
 Domain event dirinci di §13 dan siklus hidup di §14.
 
@@ -1210,7 +1210,6 @@ flowchart TB
         DB[("PostgreSQL<br/>corporate")]
     end
     RD[("Redis")]
-    VT["Vault"]
     KF{{"Kafka"}}
     IDS["Identity Service"]
     AZS["Authority Service"]
@@ -1219,7 +1218,6 @@ flowchart TB
     KG -->|REST| API
     API --> DB
     API -->|"katalog respons"| RD
-    API -->|"enkripsi"| VT
     API -->|outbox relay| KF
     API -->|gRPC| IDS
     API -->|gRPC| AZS
@@ -1249,7 +1247,7 @@ flowchart TB
     subgraph R["repository"]
         R1["postgres, outbox"]
         R2["grpcclient: Identity, Authority"]
-        R3["vault"]
+        R3["crypto"]
     end
     H --> U1
     H --> U3
@@ -1663,7 +1661,7 @@ Nominal dikirim sebagai string desimal. Pemanggil baru, misalnya Product License
 
 - Basis data PostgreSQL khusus Corporate Service; modul lain tidak mengaksesnya.
 - UUID sebagai primary key; foreign key hanya di dalam basis data ini. ID dari modul lain disimpan sebagai nilai biasa.
-- Kolom berakhiran `_enc` dienkripsi lewat Vault karena memuat data pribadi.
+- Kolom berakhiran `_enc` dienkripsi oleh service dengan AES-256-GCM karena memuat data pribadi (§16.3).
 - Tidak ada hard delete pada korporasi, pengajuan, onboarding, dan histori; hanya draf yang dihapus permanen. Alamat, kontak, dan limit diganti utuh; nilai lamanya ada di pengajuan.
 - `version` untuk optimistic locking, dan row lock saat keputusan.
 
@@ -2330,7 +2328,9 @@ sequenceDiagram
 
 ## 16.3 Perlindungan Data
 
-- Nama, email, dan ponsel dienkripsi di kolom `_enc` lewat Vault; koneksi memakai TLS sesuai Konvensi Platform.
+- Nama, email, dan ponsel dienkripsi di kolom `_enc`; koneksi memakai TLS sesuai Konvensi Platform.
+- Enkripsi memakai AES-256-GCM di dalam service, di balik `CryptoPort` (AD-05). Setiap ciphertext membawa ID kuncinya dan terikat pada kolom dan barisnya, sehingga tidak dapat dibuka setelah dipindahkan ke tempat lain.
+- Kunci disimpan di file konfigurasi service yang tidak di-commit. Kunci baru dapat diaktifkan tanpa mengenkripsi ulang data lama; kunci lama disimpan selama masih ada data yang memakainya.
 - Event, log, dan histori tidak memuat data pribadi (BR-CORP-013).
 - Data admin awal dihapus dari Corporate setelah tidak diperlukan (FR-AUD-002).
 - Digest dihitung bersama `request_id` agar nilai pribadi tidak dapat ditebak dengan mencocokkan hash.
@@ -2384,6 +2384,7 @@ Angka tanpa keterangan lain adalah target usulan [P], bukan SLA. Nilai yang belu
 | R-06 | Operasional | Limit lupa ditetapkan sehingga transaksi korporasi baru ditolak | Sedang | Sedang | Peringatan `NO_LIMITS` saat registrasi diperiksa | Corporate Banking Operations |
 | R-07 | Keamanan | Dua orang dalam bersekongkol | Tinggi | Rendah | Histori dan event ke Audit; risiko sisa diterima | CISO |
 | R-08 | Operasional | Suspensi mendesak tertunda karena menunggu signer | Tinggi | Sedang | Putuskan OQ-05; sementara itu Fraud menyuspensi identitas satu per satu | Fraud, Corporate Banking Operations |
+| R-09 | Keamanan | Kunci enkripsi bocor bersama file konfigurasi, atau hilang sehingga data pribadi tidak dapat dibuka | Tinggi | Rendah | File tidak di-commit dan aksesnya dibatasi, cadangan kunci terpisah, rotasi kunci; F-007 | Security Architecture |
 
 ---
 
@@ -2399,6 +2400,7 @@ Seluruhnya berada di bounded context Corporate.
 | F-004 | Suspensi darurat tanpa signer | Menunggu OQ-05 | Kewajiban peninjauan setelah kejadian |
 | F-005 | Limit bulanan, limit sementara, dan batas per jam | Aturannya belum ada | Tambah kolom dan masa berlaku pada limit |
 | F-006 | Lebih dari satu signer | Ditetapkan satu signer | `required_signers` sudah ada di kontrak |
+| F-007 | Kunci enkripsi di Vault | Vault belum tersedia di infrastruktur | Adapter `CryptoPort` baru; enkripsi ulang data `_enc` yang sudah ada |
 
 ---
 
@@ -2427,6 +2429,7 @@ Seluruhnya berada di bounded context Corporate.
 | AD-02 | Data admin awal dikirim lewat gRPC | Kafka: menyimpan data pribadi di log event | Proposed |
 | AD-03 | Persetujuan dan penerapan dalam satu transaksi | Service approval terpisah: dapat disetujui tetapi tidak berlaku | Proposed |
 | AD-04 | Event status membawa keadaan lengkap | Hanya perubahan: konsumen harus menerima semua event | Proposed |
+| AD-05 | Data pribadi dienkripsi di service dengan AES-256-GCM, dengan kunci di file konfigurasi | Vault, seperti di Konvensi Platform: belum tersedia di infrastruktur; lihat F-007 | Confirmed |
 
 ## 20.3 Asumsi dan Open Questions
 
@@ -2472,6 +2475,7 @@ Seluruh perubahan berikut sudah diterapkan pada 2026-12-26.
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Simpan draf (FR-CHG-007); Authority menjadi konsumen event status |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Menetapkan bahwa lisensi produk bukan bagian onboarding (D-10) |
 | 0.4.0 | 2026-12-26 | Platform Architecture Team | Penyesuaian di PRD Identity, Authentication, Workflow, dan Konvensi Platform sudah diterapkan |
+| 0.5.0 | 2026-12-28 | Platform Architecture Team | Kolom `_enc` dienkripsi di service dengan AES-256-GCM, bukan Vault (AD-05, R-09, F-007) |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 
