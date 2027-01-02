@@ -5,7 +5,7 @@
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
 **Tanggal:** 2026-12-26
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authority-module-prd_id.md` (PRD Modul Authority), `corporate-module-prd_id.md` (PRD Modul Corporate), `identity-module-prd_id.md` (PRD Modul Identity), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `workflow-module-prd_id.md` (PRD Modul Workflow)
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authority-module-prd_id.md` (PRD Modul Authority), `corporate-module-prd_id.md` (PRD Modul Corporate), `identity-module-prd_id.md` (PRD Modul Identity), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `workflow-module-prd_id.md` (PRD Modul Workflow), `bank-administration-portal-prd_id.md` (PRD Bank Administration Portal)
 
 ---
 

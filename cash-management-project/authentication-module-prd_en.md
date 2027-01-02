@@ -1,11 +1,11 @@
 # Product Requirements Document
 ## Authentication Module — Corporate Banking Platform
 
-**Document Version:** 1.1.0
+**Document Version:** 1.4.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-26
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD)
+**Date:** 2027-01-02
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD), `bank-administration-portal-prd_en.md` (Bank Administration Portal PRD)
 
 ---
 
@@ -351,6 +351,10 @@ The single most important architectural decision is the separation between **Aut
 - The Identity Context owns the corporate→user mapping and enforces `username` uniqueness within a single `company_code`; Authentication never stores or validates that mapping itself.
 - The port returns the same `NOT_FOUND` whether the corporate does not exist, the corporate is closed, the user does not exist, or the identity has been anonymized — the caller must not be able to tell them apart.
 
+**Account setup:** during FR-LOGIN-007, Authentication calls the Identity RPCs `SendPhoneVerification` and `VerifyPhone` to prove possession of the mobile. Identity still owns the number, the code, and its verification status.
+
+**Account security actions:** before running FR-LOGIN-008, Authentication calls `ValidateIdentities` to get the target user's `principal_type` and `corporate_id`.
+
 **Events:** Authentication subscribes to identity lifecycle events and acts on them (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). In the other direction, Identity consumes `LoginSucceeded` for dormancy and to mark a new user's email as verified.
 
 ### Authentication → Notification Context
@@ -367,7 +371,7 @@ A Notification failure does not cause authentication to fail. `SendSecureMessage
 **Relationship:** Corporate is Upstream. Authentication queries Corporate for corporate-level MFA policy at login time through `GetMfaPolicy(corporate_id)` (gRPC). Policies are cached (short TTL). If Corporate is unavailable, the most restrictive policy is applied (fail secure).
 
 ### Authentication ↔ Authority Context
-**Relationship:** Authority is Upstream. Authentication calls `GetRoles` every time an Access Token is issued or refreshed, and `CheckPermission` before issuing a `client_secret`. If `GetRoles` fails, the token is issued with empty `roles`, so login keeps working. If `CheckPermission` fails, secret issuance is refused.
+**Relationship:** Authority is Upstream. Authentication calls `GetRoles` every time an Access Token is issued or refreshed, and `CheckPermission` before issuing a `client_secret` and before account security actions (FR-LOGIN-008). If `GetRoles` fails, the token is issued with empty `roles`, so login keeps working. If `CheckPermission` fails, secret issuance and account security actions are refused.
 
 ### Authentication ↔ Product License Context
 **Relationship:** Product License is Upstream. The premium factor is a security key (FIDO2). Its license is checked through `CheckEntitlement(corporate_id, "authentication.premium_factor")` only when the factor is enrolled, not at login or MFA verification, so login does not depend on Product License. Other factors need no license. Bank Administrators are not checked because they do not belong to a corporate.
@@ -516,6 +520,46 @@ Every login attempt (success and failure) must be persisted as a `LoginAttempt` 
 **FR-LOGIN-006: Simultaneous Session Policy**
 Configurable policies: Allow all concurrent sessions; Limit N (oldest invalidated); Single session (prior revoked on new login).
 
+**FR-LOGIN-007: Account Setup Before Tokens Are Issued**
+Applies to all three login endpoints. When the credentials are correct but the account is not ready for use, the system issues no tokens. The response contains `authentication_result` `SETUP_REQUIRED`, a `setup_token`, and the `pending_steps` to complete in order:
+
+| Step | Required when |
+|---|---|
+| `CHANGE_PASSWORD` | `force_password_change` is set (initial password or admin reset), or the password has expired (FR-PWD-003) |
+| `VERIFY_PHONE` | The mobile is not `VERIFIED` in Identity, or `ENROLL_MFA` is required |
+| `ENROLL_MFA` | MFA is mandatory (BR-003 or corporate policy) and there is no active factor |
+
+- **Has an active factor and MFA is mandatory:** MFA is verified first. `SETUP_REQUIRED` is then returned by `/auth/mfa/verify`, so the password alone is not enough to change it.
+- **Has no factor yet:** `VERIFY_PHONE` always precedes `ENROLL_MFA`, even when the mobile is already verified. Someone who only knows the password therefore cannot enroll their own factor.
+- **`setup_token`:** opaque, cryptographically random, valid for 30 minutes, and usable only on `/auth/setup/*`. Its state is stored in Redis with the identity of the client that started the login; requests from another client are refused. It is not an Access Token and Kong does not accept it on other endpoints.
+- **Order:** steps out of order are refused (`ERR-SETUP-002`).
+- **Stopping midway:** the results of completed steps remain in effect. The next login recalculates `pending_steps` from the state of the account.
+- **Completion:** the identity's status is checked with Identity again. If it is still `ACTIVE`, the `setup_token` is deleted, then the session and tokens are issued as in a normal login. `LoginSucceeded` is emitted only at this point. The session's AAL is `AAL2` when MFA was verified or enrolled in this flow, otherwise `AAL1`.
+- **Mobile Approval:** account setup comes before app-lock onboarding (FR-SESSION-006).
+
+**FR-LOGIN-008: Account Security Actions by Bank Administrators**
+Bank Administrators can view another user's account security status and run three actions (§11.8):
+
+| Action | Effect | Permission |
+|---|---|---|
+| Force logout | All sessions and Refresh Tokens are revoked with reason `ADMIN_FORCE_LOGOUT` (FR-SESSION-003) | `auth.session.revoke` |
+| Force password change | FR-PWD-007 | `auth.password.force_change` |
+| Unlock | `lockout_status` becomes `UNLOCKED` and `failed_attempt_count` becomes `0` (FR-LOGIN-004) | `auth.account.unlock` |
+
+- **Immediate effect:** there is no maker-signer request. The first two actions only narrow access; unlocking gives no access without the user's password, and MFA when required.
+- **Conditions:** a token with the Bank Administration Portal `aud` and AAL2, a `reason` of 1–500 characters, and a permission checked directly through `CheckPermission`, uncached, for the target user's corporate. If Identity or Authority is unavailable, the action is refused.
+- **Target:** never the caller's own account, and never an API client. At this stage corporate admins do not have these actions; they ask the bank for help.
+- **Repetition:** a force logout with no active sessions and a force password change already in effect return success with no new effect.
+- **Unlock limit:** applies to Temporary and Permanent Lockout, at most 3 times per account in 24 hours. `lockout_history_count` does not change, so the next lockout can be permanent again right away.
+- **Not affected:** unlocking does not change the password, MFA factors, or the suspension status in Identity.
+- **Trail:** the actor, target, and `reason` are recorded through events, and the user is notified.
+
+**Emergency path.** When no Bank Administrator can unlock a colleague, the technical team runs `auth-service unlock-bank-admin` inside the Authentication container; there is no REST or gRPC endpoint for this.
+- It only applies to a BANK_ADMINISTRATOR who is currently locked, one account per command.
+- It must state the number of a written approval from two officers (e.g. CISO and Head of Operations).
+- It emits `AccountUnlocked` with `unlock_source` `EMERGENCY` and alerts the security team. The limit of 3 per 24 hours does not apply.
+- The full procedure is written in the operational runbook, like break-glass in the Identity PRD (FR-BANK-004).
+
 ## 8.2 Multi-Factor Authentication
 
 **FR-MFA-001: MFA Factor Types**
@@ -571,7 +615,7 @@ Configurable policies: Allow all concurrent sessions; Limit N (oldest invalidate
 States: `PENDING` → `ACTIVE` → `DISABLED` or `REVOKED`
 
 **FR-MFA-009: MFA Policy Enforcement**
-Corporate-level policy can mandate MFA. If mandatory and user has no active factor, they must enroll before completing login.
+Corporate-level policy can mandate MFA. If mandatory and user has no active factor, they must enroll before completing login, through the `ENROLL_MFA` step (FR-LOGIN-007).
 
 ## 8.3 Session Management
 
@@ -598,7 +642,7 @@ The long Mobile Approval session is only safe because the app is locked with a P
 Immediately revokable via: user-initiated logout, admin force logout, security event. Revocation immediately invalidates all associated Refresh Tokens.
 
 **FR-SESSION-004: Session Query**
-Authenticated user can list their own active sessions. Administrator can list and revoke sessions for any identity.
+Authenticated user can list their own active sessions. Bank Administrators can see the number of active sessions and revoke all sessions of any identity (FR-LOGIN-008).
 
 **FR-SESSION-005: Session Activity Update**
 On every successful access token refresh, update `last_activity_at` to reset the idle timeout clock.
@@ -673,14 +717,22 @@ Default: 90 days (bank admin), 180 days (corporate users). Warnings at 14, 7, 3,
 **FR-PWD-004: Forgot Password**
 1. User submits `company_code` and `username`; system always returns the same response, including when the corporate is unknown (prevents both corporate and user enumeration)
 2. If identity exists: generate short-lived single-use reset token (60-minute TTL)
-3. Send the reset link through `SendSecureMessage` (gRPC) to Notification (§6.2), then emit `PasswordResetRequested` without the token for audit. Delivery runs in the background after the response is returned, so the response timing profile is identical whether or not the identity is found
+3. Send the reset link through `SendSecureMessage` (gRPC) to Notification with `purpose = PASSWORD_RESET` (§6.2), then emit `PasswordResetRequested` without the token for audit. Delivery runs in the background after the response is returned, so the response timing profile is identical whether or not the identity is found
+
+- **Bank realm:** Bank Administrators use `/auth/admin/password/forgot` with only a `username`, and the identity is looked up with `realm = BANK`. `/auth/password/forgot` is for the corporate realm only, so the public path cannot trigger an email to a Bank Administrator.
+- **Link address:** built from per-realm configuration (Corporate Portal or Bank Administration Portal), never from a request header or body. Its form is `https://<portal>/password/reset#token=<token>`. Browsers do not send the part after `#` to the server, so the token does not enter access logs.
 
 **FR-PWD-005: Password Reset (via Reset Token)**
-1. Validate token (exists, not expired, not used)
+1. Validate token (exists, not expired, not used, and its realm matches the caller)
 2. Validate new password against policy and history
-3. Update password hash; mark token consumed
+3. Update password hash; mark token consumed; renew `password_expires_at` per FR-PWD-003; clear `force_password_change` and `force_password_change_by`
 4. Revoke all active sessions
 5. Emit `PasswordResetCompleted`
+
+- **Token realm:** a bank realm token is accepted only from `bank-admin-bff`; a corporate realm token only from `corporate-portal-bff` or an anonymous request. On a mismatch the result is `ERR-PWD-011`, the token is not marked as used, and the event is recorded in the security log.
+- **After the reset:** no session or token is issued. The user logs in as usual and still goes through MFA or account setup (FR-LOGIN-007).
+- **Locked accounts:** a reset does not unlock the account (FR-LOGIN-004).
+- **Token expires unused:** the password and its expiry do not change.
 
 **FR-PWD-006: Change Password (Authenticated)**
 1. Verify current password
@@ -690,8 +742,8 @@ Default: 90 days (bank admin), 180 days (corporate users). Warnings at 14, 7, 3,
 5. Emit `PasswordChanged`
 
 **FR-PWD-007: Admin-Initiated Password Reset**
-Administrator can force password reset for any identity. User must set new password on next login.
-- Sets `force_password_change = TRUE`; the current password can still be used to log in (US-007)
+Bank Administrators can force a password reset for any identity except themselves, through `POST /auth/admin/users/{identity_id}/force-password-change` (FR-LOGIN-008). User must set new password on next login.
+- Sets `force_password_change = TRUE`; the current password can still be used to log in (US-007); the next login returns `SETUP_REQUIRED` with the `CHANGE_PASSWORD` step (FR-LOGIN-007)
 - Emits `AdminInitiatedPasswordReset` (once; repeating the action while the flag is already set emits no new event)
 - Stores the triggering admin identity in `force_password_change_by`
 - The subsequent password change emits `PasswordChanged` with `change_type = FORCED`, `force_reason = ADMIN_RESET`, and `forced_by` = the triggering admin; `force_password_change` and `force_password_change_by` are then cleared
@@ -705,9 +757,9 @@ Triggered by the `identity.IdentityCreated` event (Identity PRD §13.3) for huma
 5. Emit `InitialCredentialIssued` (without the password).
 
 Login rules with an initial password:
-- The first login requires a password change before a full token is issued (the same flow as FR-PWD-007). `PasswordChanged` is emitted with `change_type = FORCED` and `force_reason = INITIAL`.
+- The first login requires a password change before a full token is issued (the `CHANGE_PASSWORD` step, FR-LOGIN-007). `PasswordChanged` is emitted with `change_type = FORCED` and `force_reason = INITIAL`.
 - An initial password older than 72 hours cannot be used to log in. The user uses Forgot Password (FR-PWD-004), which sends a reset link to the same email.
-- After the password change, the user verifies their mobile number in Identity (Identity PRD FR-CONTACT-004) before MFA enrollment. SMS OTP enrollment only uses a mobile number that is VERIFIED in Identity.
+- After the password change, the user verifies their mobile number through the `VERIFY_PHONE` step (FR-LOGIN-007; Identity PRD FR-CONTACT-004) before MFA enrollment. SMS OTP enrollment only uses a mobile number that is VERIFIED in Identity.
 
 ## 8.6 Token Management
 
@@ -782,7 +834,7 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 - Successful password + MFA policy active → system issues MFA challenge token (not full access token)
 - Valid TOTP code → full Access Token with AAL2
 - Expired MFA session (10-minute window) → MFA challenge rejected; user must restart login
-- No active MFA factor + MFA mandatory → user directed to enrollment
+- No active MFA factor + MFA mandatory → user directed to enrollment through account setup (FR-LOGIN-007)
 
 ## US-003: Account Lockout Recovery
 **As a** temporarily locked-out user, **I want to** be automatically unlocked after the lockout period, **So that** I can resume access without administrator intervention.
@@ -820,6 +872,9 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 - Reset link is single-use and valid for 60 minutes
 - New password must meet password policy
 - All other sessions are invalidated after reset
+- A Bank Administrator enters only a username and receives a link to the Bank Administration Portal
+- After a reset, the next login does not ask for another password change
+- A reset link that expires unused does not change the current password
 
 ## US-007: Force Password Change by Admin
 **As a** Bank Administrator, **I want to** force a user to change their password at next login.
@@ -857,6 +912,27 @@ A self-declared `client_id` may be used only for non-security purposes: Refresh 
 - If the user exits before the PIN has been created, the session is not stored and the user must do a full login the next time they open the app
 - After onboarding, opening the app only asks for biometrics/PIN while the session is valid (max. 7 days, or 24 hours without opening the app)
 - 5 consecutive wrong PINs delete the local session and require a full login
+
+## US-011: Account Setup at First Login
+**As a** new user, **I want to** complete the password, mobile verification, and MFA in one flow, **So that** my account is secure and ready to use right away.
+
+**Acceptance Criteria:**
+- Login with the initial password → `SETUP_REQUIRED`, with no Access Token or Refresh Token
+- Steps sent out of order are refused with `ERR-SETUP-002` and the remaining steps
+- Once every step is complete, the session is issued without logging in again; a session that enrolled MFA has AAL2
+- Stopping after the password change, then logging in with the new password → the flow continues from mobile verification
+- A `setup_token` that is past 30 minutes, already completed, or sent by another client → `ERR-SETUP-001`
+
+## US-012: Unlocking a User's Account
+**As a** Bank Administrator, **I want to** unlock a user's locked account, **So that** the user can work again.
+
+**Acceptance Criteria:**
+- A permanently locked account can log in again after being unlocked, with the same password
+- Unlocking one's own account is refused with `ERR-ADM-004`
+- An account that is not locked returns `ERR-ADM-005`
+- A fourth attempt within 24 hours is refused with `ERR-ADM-006` and `retry_after`
+- A suspended account still cannot log in after being unlocked
+- The actor and reason are recorded, and the user receives a notification
 
 ---
 
@@ -959,8 +1035,8 @@ Caller authorization follows §5 of the Platform Conventions; gRPC error handlin
 | Route | Plugin | Allowed consumers |
 |---|---|---|
 | `POST /api/v1/auth/login` | `basic-auth` + `acl` | `corporate-portal-bff` |
-| `POST /api/v1/auth/admin/login` | `basic-auth` + `acl` | `bank-admin-bff` |
-| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh` | `basic-auth` with an `anonymous` consumer | Both BFFs; requests without credentials (Mobile Approval) are forwarded as anonymous |
+| `POST /api/v1/auth/admin/login`, `POST /api/v1/auth/admin/password/forgot` | `basic-auth` + `acl` | `bank-admin-bff` |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh`, `POST /api/v1/auth/setup/*`, `POST /api/v1/auth/password/reset` | `basic-auth` with an `anonymous` consumer | Both BFFs; requests without credentials (Mobile Approval) are forwarded as anonymous |
 
 The Authentication Service reads `X-Consumer-Username` only on the routes above. `POST /api/v1/auth/oauth/token` and `POST /api/v1/auth/token/introspect` do not use Kong `basic-auth`: the credentials there belong to API clients and to Kong itself, and the Authentication Service verifies them (FR-TOKEN-008, §11.2).
 
@@ -1025,6 +1101,16 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 }
 ```
 
+**Response 200 — Account setup required** (`data`, FR-LOGIN-007):
+```json
+{
+  "authentication_result": "SETUP_REQUIRED",
+  "setup_token": "setup_4Kp9...",
+  "setup_expires_in": "1800",
+  "pending_steps": ["CHANGE_PASSWORD", "VERIFY_PHONE", "ENROLL_MFA"]
+}
+```
+
 **Response 200 — MFA required:**
 ```json
 {
@@ -1068,7 +1154,7 @@ Login is split into **three distinct endpoints**, one per calling client, each w
 
 There is no `company_code` field. A Bank Administrator is not owned by any corporate, and resolution always happens in the internal bank realm because this endpoint is dedicated to it.
 
-**Response 200 — MFA not required / required:** same shape as `/auth/login` above.
+**Response 200 — MFA required / account setup required:** same shape as `/auth/login` above. This endpoint never returns `COMPLETED`, because MFA is always mandatory (BR-003).
 **Response 200 (code: ERR-LOGIN-001):** Generic invalid credentials error.
 **Response 200 (code: ERR-LOGIN-003):** Account locked. Returned only after the password has been verified as correct; includes `lockout_type` and `locked_until` inside `data`.
 **Response 429 (code: ERR-RATE-001):** Rate limited.
@@ -1147,13 +1233,40 @@ Triggers delivery of the same OTP code via WhatsApp, as an alternative channel t
 }
 ```
 
-**Response 200:** Standard success response with `data` holding the full access token response (same as `/auth/login` with `authentication_result` `COMPLETED`) and `aal: "AAL2"`.
+**Response 200:** Standard success response with `data` holding the full access token response (same as `/auth/login` with `authentication_result` `COMPLETED`) and `aal: "AAL2"`. If the password must still be changed, `data` contains `SETUP_REQUIRED` as in `/auth/login`, with `pending_steps` `["CHANGE_PASSWORD"]` (FR-LOGIN-007).
 **Response 200 (code: ERR-MFA-001):** Invalid MFA code.
 **Response 200 (code: ERR-MFA-002):** MFA code already used.
 **Response 200 (code: ERR-LOGIN-004):** MFA session token invalid, or sent by a different client than the one used at login.
 **Response 200 (code: ERR-MFA-004):** MFA session expired.
 
 **Caller verification:** the client identity is stored in the MFA session state at login and matched before the code is checked. An anonymous request (Mobile Approval) for a web portal MFA session, or a BFF request for another client's MFA session, is rejected with `ERR-LOGIN-004` without checking the code or changing the MFA session state; the event is recorded in the security log.
+
+### Account Setup: /api/v1/auth/setup/*
+
+Used after a `SETUP_REQUIRED` response (FR-LOGIN-007). Every request carries the `setup_token` in the body; BFFs also send their client credentials as on `/mfa/verify`. Except for `/setup/complete` and where stated otherwise, a success response contains the remaining `pending_steps`.
+
+| Endpoint | Request (besides `setup_token`) | Additional `data` | Specific errors |
+|---|---|---|---|
+| `POST /api/v1/auth/setup/password` | `new_password` | — | `ERR-PWD-001..009` |
+| `POST /api/v1/auth/setup/phone/send` | — | `masked_phone` | `ERR-CONTACT-003` (`retry_after`) |
+| `POST /api/v1/auth/setup/phone/verify` | `code` | — | `ERR-CONTACT-001`, `ERR-CONTACT-002`, `ERR-CONTACT-004` |
+| `POST /api/v1/auth/setup/mfa/enroll` | `factor_type` (`TOTP` or `SMS_OTP`) | TOTP: `enrollment_id`, `otpauth_uri`, `qr_code_data_url`, `expires_in` | — |
+| `POST /api/v1/auth/setup/mfa/confirm` | `enrollment_id`, `code` | `factor_id`, `recovery_codes` (array of 10) | `ERR-MFA-001` |
+| `POST /api/v1/auth/setup/complete` | — | Same as a `COMPLETED` login | `ERR-SETUP-002` when steps remain |
+
+| Code | Meaning |
+|---|---|
+| `ERR-SETUP-001` | The `setup_token` is invalid, expired, already completed, or sent by another client; the user logs in again |
+| `ERR-SETUP-002` | The step is out of order or steps remain; `data.pending_steps` contains the unfinished steps |
+
+Both codes apply to every endpoint above and use HTTP 200.
+
+- **Password:** the old password is not requested again because it has just been verified. The identity's other sessions are revoked and `PasswordChanged` is emitted with `change_type` `FORCED`.
+- **Mobile:** Identity creates, sends, and checks the code (`SendPhoneVerification`, `VerifyPhone`); `ERR-CONTACT-*` codes are passed on unchanged.
+- **`SMS_OTP`:** active immediately on `/setup/mfa/enroll`, because possession of the mobile was just proven in the previous step. The SMS or WhatsApp channel is chosen at each login. This factor does not need `/setup/mfa/confirm`.
+- **`TOTP`:** active after `/setup/mfa/confirm`. Recovery codes are shown only once.
+- **FIDO2:** not available in this flow; it is enrolled from security settings after login.
+- **Client check:** a `setup_token` from a different client is refused without changing any state and is recorded in the security log.
 
 ### POST /api/v1/auth/logout
 
@@ -1259,10 +1372,16 @@ Revokes device and all associated sessions. Returns the standard success respons
 **Request:** `{ "company_code": "ACME01", "username": "john.smith" }`
 **Response:** Always 200 with the standard success response and `data` `{}` — including when `company_code` is unknown (prevents account enumeration). The generic message is in `detail`.
 
+### POST /api/v1/auth/admin/password/forgot
+**Request:** `{ "username": "rina.bank" }`. A body containing `company_code` is rejected with 400, as on `/auth/admin/login`.
+**Response:** Same as `/auth/password/forgot`, whether or not the account exists.
+
+**Caller verification:** Accepts only the `bank-admin-bff` client credentials verified by Kong (§10.5.4).
+
 ### POST /api/v1/auth/password/reset
 **Request:** `{ "reset_token": "...", "new_password": "..." }`
 **Response 200:** Standard success response with `data` `{}`.
-**Response 200 (code: ERR-PWD-011/012/013):** Reset token invalid, already used, or expired.
+**Response 200 (code: ERR-PWD-011/012/013):** Reset token invalid (including when its realm does not match the caller), already used, or expired.
 **Response 200 (code: ERR-PWD-001..009):** New password violates policy.
 
 ## 11.6 Session APIs
@@ -1273,8 +1392,7 @@ Lists active sessions with device name, timestamps, IP, AAL.
 ### DELETE /api/v1/auth/sessions/{session_id}
 Revokes specific session (cannot revoke current session via this endpoint).
 
-### DELETE /api/v1/auth/sessions (Admin only)
-Force logout: revokes all sessions for given identity_id.
+Force logout by Bank Administrators is in §11.8.
 
 ## 11.7 Client Credentials APIs
 
@@ -1293,6 +1411,57 @@ From the Corporate Portal BFF, by a corporate admin of the owning corporate; the
 **Response 200 (code: ERR-CLIENT-003):** Client not found in the caller's corporate or not active.
 **Response 200 (code: ERR-CLIENT-004):** MFA (AAL2) required.
 **Response 200 (code: ERR-CLIENT-005):** Not authorized (denied by Authority).
+
+## 11.8 Account Security APIs (Bank Administrator)
+
+Every path is prefixed with `/api/v1/auth/admin/users/{identity_id}` and only accepts tokens with the Bank Administration Portal `aud`. The rules are in FR-LOGIN-008.
+
+| Method and path | Purpose | Permission | Specific errors |
+|---|---|---|---|
+| `GET /security` | Account security status | `auth.admin.read` | `ERR-ADM-001` |
+| `DELETE /sessions` | Force logout. Required query: `reason` | `auth.session.revoke` | `ERR-ADM-001`, `ERR-ADM-003`, `ERR-ADM-004` |
+| `POST /force-password-change` | Requires a password change at next login. Body: `reason` | `auth.password.force_change` | `ERR-ADM-001`, `ERR-ADM-003`, `ERR-ADM-004` |
+| `POST /unlock` | Unlocks the account. Body: `reason` | `auth.account.unlock` | `ERR-ADM-001`, `ERR-ADM-003..006` |
+
+`ERR-ADM-002`, `ERR-ADM-007`, and `ERR-REQUEST-*` apply to all of them. Every code uses HTTP 200.
+
+| Code | Meaning |
+|---|---|
+| `ERR-ADM-001` | The user does not exist, has no credential yet, or is an API client |
+| `ERR-ADM-002` | Not authorized |
+| `ERR-ADM-003` | MFA (AAL2) required |
+| `ERR-ADM-004` | Cannot be done on one's own account |
+| `ERR-ADM-005` | The account is not currently locked |
+| `ERR-ADM-006` | Unlock limit exceeded; `data.retry_after` in seconds |
+| `ERR-ADM-007` | The permission or user check is unavailable; try again |
+
+### GET /api/v1/auth/admin/users/{identity_id}/security
+**Response 200 (`data`):**
+```json
+{
+  "identity_id": "5b1e0c1a-0001-4c1e-9a10-000000000001",
+  "lockout_type": "PERMANENT",
+  "locked_at": "2027-01-02T02:10:00Z",
+  "locked_until": "",
+  "password_expires_at": "2027-04-01T00:00:00Z",
+  "force_password_change": "false",
+  "mfa_factor_types": ["TOTP"],
+  "active_session_count": "0"
+}
+```
+`lockout_type` is `TEMPORARY`, `PERMANENT`, or an empty string when not locked.
+
+### DELETE /api/v1/auth/admin/users/{identity_id}/sessions
+`reason` is sent as a query so it does not depend on a `DELETE` body. Its value is not written to the Kong or service access logs.
+**Response 200:** `data` contains `revoked_session_count`.
+
+### POST /api/v1/auth/admin/users/{identity_id}/force-password-change
+**Request:** `{ "reason": "Requested by the security unit" }`
+**Response 200:** `data` contains `force_password_change` (`"true"`).
+
+### POST /api/v1/auth/admin/users/{identity_id}/unlock
+**Request:** `{ "reason": "The user contacted the call center" }`
+**Response 200:** `data` contains `previous_lockout_type`.
 
 ---
 
@@ -1529,6 +1698,7 @@ CREATE INDEX idx_login_attempts_outcome ON login_attempts(outcome, attempted_at 
 CREATE TABLE password_reset_tokens (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     identity_id   UUID NOT NULL,
+    realm         VARCHAR(16) NOT NULL,      -- CORPORATE / BANK
     token_hash    VARCHAR(64) NOT NULL UNIQUE,
     is_used       BOOLEAN NOT NULL DEFAULT FALSE,
     expires_at    TIMESTAMPTZ NOT NULL,
@@ -1793,18 +1963,21 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
 
 **Business Meaning:** An identity's credential lockout has been lifted — either automatically because a Temporary Lockout expired, or by an administrator (`UnlockAccount` command). The principal can authenticate again.
 **Producer:** CredentialAggregate
-**Consumers:** Audit, Fraud/Risk
+**Consumers:** Audit, Fraud/Risk, Notification
 
 ```json
 {
   "identity_id": "identity_01H9XZ...",
   "unlocked_by": "identity_admin01...",
+  "unlock_source": "ADMIN",
+  "reason": "The user contacted the call center",
+  "approval_reference": null,
   "previous_lockout_type": "PERMANENT",
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
 
-`unlocked_by` is null for automatic unlocks; for automatic unlocks `occurred_at` is the `locked_until` value (the moment the lock actually ended), not the time it was detected. `lockout_history_count` is not changed by an unlock. `previous_lockout_type` uses the same values and mapping as `lockout_type` in AccountLocked (§13.3).
+`unlock_source` is `AUTOMATIC`, `ADMIN`, or `EMERGENCY` (FR-LOGIN-008). `unlocked_by` is null for automatic and emergency unlocks; `reason` is null for automatic unlocks; `approval_reference` is set only for emergency unlocks. Notification tells the user only for `ADMIN` and `EMERGENCY`. For automatic unlocks, `occurred_at` is the `locked_until` value (the moment the lock actually ended), not the time it was detected. `lockout_history_count` is not changed by an unlock. `previous_lockout_type` uses the same values and mapping as `lockout_type` in AccountLocked (§13.3).
 
 ## 13.16 AdminInitiatedPasswordReset
 
@@ -1816,6 +1989,7 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
 {
   "identity_id": "identity_01H9XZ...",
   "initiated_by": "identity_admin01...",
+  "reason": "Requested by the security unit",
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
@@ -1856,6 +2030,22 @@ For `USER_INITIATED`, both fields are omitted. `changed_by` remains the identity
 
 See FR-SESSION-007. Envelope and payloads follow Identity PRD §13. Session revoke reasons gain `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED` (§13.5). `force_reason` gains `INITIAL` (§13.6).
 
+## 13.20 AdminForceLogout
+
+**Business Meaning:** A Bank Administrator ended all sessions of one identity (FR-LOGIN-008). Emitted once per action, alongside `SessionRevoked` for each session. Not emitted when there is no active session.
+**Producer:** AuthenticationSession
+**Consumers:** Audit, Notification
+
+```json
+{
+  "identity_id": "identity_01H9XZ...",
+  "initiated_by": "identity_admin01...",
+  "reason": "The user lost a device",
+  "revoked_session_count": 2,
+  "occurred_at": "2027-01-02T03:00:00Z"
+}
+```
+
 ---
 
 # 14. State Machines
@@ -1875,6 +2065,12 @@ stateDiagram-v2
     MFAChallengeIssued --> MFASessionExpired : Challenge window elapsed (10 min)
 
     VerifyingMFA --> AuthenticationComplete : MFA code valid
+    VerifyingCredentials --> SetupRequired : Credentials valid & account not ready
+    VerifyingMFA --> SetupRequired : MFA code valid & password change required
+    SetupRequired --> SetupRequired : One step completed
+    SetupRequired --> AuthenticationComplete : All steps completed
+    SetupRequired --> SetupExpired : 30 minutes elapsed
+    SetupExpired --> [*] : setup_token discarded; user logs in again
     VerifyingMFA --> MFAFailed : MFA code invalid
     VerifyingMFA --> MFASessionExpired : Challenge window elapsed
 
@@ -1948,8 +2144,10 @@ stateDiagram-v2
 
     Active --> Active : User voluntarily changes password
     Active --> ResetRequested : Forgot password flow initiated
+    Expired --> ResetRequested : Forgot password flow initiated
     ResetRequested --> Active : Reset token used successfully
-    ResetRequested --> Expired : Reset token expires
+    ResetRequested --> Active : Token expires & password still valid
+    ResetRequested --> Expired : Token expires & password_expires_at already passed
 
     Active --> LockedOut : Credential lockout triggered
     LockedOut --> Active : Lockout lifted (auto or admin)
@@ -2198,6 +2396,8 @@ sequenceDiagram
     AP-->>U: 200 "If that account exists, a reset link has been sent"
 ```
 
+**Note:** For Bank Administrators, the Laravel BFF calls `/auth/admin/password/forgot {username}` and the identity is looked up with `realm = BANK`. The other steps are the same.
+
 ## 15.6 Reset Password
 
 ```mermaid
@@ -2213,7 +2413,7 @@ sequenceDiagram
     AP->>AS: Forward request
     AS->>AS: Hash submitted token (SHA-256)
     AS->>CR: Find reset token by hash
-    alt Token invalid/expired/used
+    alt Token invalid/expired/used/realm mismatch
         AS-->>AP: 200 (ERR-PWD-011)
         AP-->>U: 200 (ERR-PWD-011)
     else Token valid
@@ -2222,7 +2422,7 @@ sequenceDiagram
             AS-->>AP: 200 (ERR-PWD-001..009)
             AP-->>U: 200 (ERR-PWD-001..009)
         else Policy OK
-            AS->>CR: Update password hash, mark token used, add old to history
+            AS->>CR: Update password hash & expiry, clear force_password_change, mark token used, add old to history
             AS->>SD: Revoke all sessions for identity
             AS->>KB: Publish PasswordResetCompleted + SessionRevoked (outbox)
             AS-->>AP: 200 (00)
@@ -2303,13 +2503,18 @@ sequenceDiagram
     participant A as Admin
     participant AP as API Gateway
     participant AS as Auth Service
+    participant ID as Identity
+    participant AZ as Authority
     participant SD as Session DB
     participant RD as Redis
     participant KB as Kafka
     participant NF as Notification Context
 
-    A->>AP: DELETE /auth/sessions {identity_id} [Bearer Admin AT]
-    AP->>AS: Forward (admin role verified)
+    A->>AP: DELETE /auth/admin/users/{identity_id}/sessions?reason=... [Bearer Admin AT]
+    AP->>AS: Forward with X-Authenticated-User
+    AS->>AS: Check aud, AAL2, and not own account
+    AS->>ID: ValidateIdentities (gRPC)
+    AS->>AZ: CheckPermission auth.session.revoke (gRPC)
     AS->>SD: Load all ACTIVE sessions for identity_id
     loop For each active session
         AS->>SD: Revoke session (ADMIN_FORCE_LOGOUT)
@@ -2322,6 +2527,46 @@ sequenceDiagram
     AS-->>AP: 200 (00)
     AP-->>A: 200 (00)
 ```
+
+## 15.10 Account Setup at First Login
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant BFF as Web Portal BFF (Next.js / Laravel)
+    participant AS as Auth Service
+    participant RD as Redis
+    participant ID as Identity
+    participant KB as Kafka
+
+    U->>BFF: Login with initial password
+    BFF->>AS: POST /auth/login or /auth/admin/login
+    AS->>RD: Store setup state + client identity (TTL=30 minutes)
+    AS-->>BFF: 200 {SETUP_REQUIRED, setup_token, pending_steps}
+    U->>BFF: New password
+    BFF->>AS: POST /auth/setup/password
+    AS->>KB: Publish PasswordChanged (outbox)
+    BFF->>AS: POST /auth/setup/phone/send
+    AS->>ID: SendPhoneVerification (gRPC)
+    ID-->>U: Code through Notification
+    U->>BFF: Mobile code
+    BFF->>AS: POST /auth/setup/phone/verify
+    AS->>ID: VerifyPhone (gRPC)
+    ID-->>AS: VERIFIED
+    BFF->>AS: POST /auth/setup/mfa/enroll {TOTP}
+    AS-->>BFF: otpauth_uri, qr_code_data_url
+    U->>BFF: TOTP code
+    BFF->>AS: POST /auth/setup/mfa/confirm
+    AS-->>BFF: recovery_codes
+    BFF->>AS: POST /auth/setup/complete
+    AS->>ID: ResolveIdentity (status still ACTIVE)
+    AS->>RD: Delete setup state
+    AS->>KB: Publish LoginSucceeded (AAL2), SessionCreated (outbox)
+    AS-->>BFF: 200 {COMPLETED, access_token, refresh_token}
+    BFF-->>U: New session cookie
+```
+
+**Note:** Kong is left out for brevity. Mobile Approval runs the same flow directly through the API Gateway, then continues to app-lock onboarding.
 
 ---
 
@@ -2408,7 +2653,7 @@ Both web portals use the BFF pattern: the Next.js server for the Corporate Porta
 - **BFF:** keeps the Access Token and Refresh Token in a server-side session store (Redis), keyed by that session ID. Tokens must not appear in `localStorage`, `sessionStorage`, client component props, or any response to the browser.
 
 **Session rules (both BFFs):**
-1. The cookie is written only at login (after MFA, when required) and deleted at logout. A new session ID is always generated at login. In Next.js, both happen in a Route Handler or Server Action, because a Server Component cannot write cookies during render.
+1. The session cookie is written only when login is complete (after MFA and account setup, when required) and deleted at logout. The `mfa_session_token` and `setup_token` are kept on the server; while waiting, the browser holds only a separate short-lived pre-login cookie with the same attributes. A new session ID is always generated at login. In Next.js, both happen in a Route Handler or Server Action, because a Server Component cannot write cookies during render.
 2. Token refresh updates only the session store; the cookie does not change, so a refresh may happen during render.
 3. Refresh is serialized per session with a distributed lock, and the session is re-read after the lock is acquired. Otherwise parallel requests could trigger reuse detection (FR-TOKEN-004).
 4. The cookie and the stored session never outlive the session's `absolute_expires_at` (FR-SESSION-002).
@@ -2432,7 +2677,8 @@ Both web portals use the BFF pattern: the Next.js server for the Corporate Porta
 | Login endpoint | 5 attempts | 15 minutes | Identity + IP |
 | Login endpoint | 20 attempts | 15 minutes | `company_code` + IP (username sweeping) |
 | OTP resend | 3 sends | 10 minutes | Identity |
-| Password reset | 3 requests | 60 minutes | `company_code` + `username` (hashed) |
+| Unlock by admin | 3 actions | 24 hours | Unlocked identity |
+| Password reset | 3 requests | 60 minutes | `company_code` + `username` (hashed); the bank realm uses `BANK` + `username` |
 | Token introspection | 1000 requests | 1 minute | Resource server client_id |
 
 Redis-backed sliding window counters. Returns `429 Too Many Requests` with `Retry-After` header.
@@ -2445,7 +2691,7 @@ Redis-backed sliding window counters. Returns `429 Too Many Requests` with `Retr
 3. **Authentication Service:** reads the `X-Client-IP` forwarded by Kong (the REST port only accepts Kong, §10.5.4). It never takes the first entry of `X-Forwarded-For`, because the user can forge it.
 4. **Missing or invalid header:** the request is rejected with `ERR-SYSTEM-001` and alerted on. There is no fallback to the connection IP, because that would put all portal users under a single limit.
 5. **Kong:** how Kong recognizes a BFF depends on the kind of endpoint:
-   - **Endpoints without a token** (login, MFA verification, refresh): the BFF is recognized from its `basic-auth` consumer (§10.5.4). For BFF consumers, Kong forwards `X-Client-IP` and keys the rate limit on it; for anonymous requests, Kong fills it with the connection IP. Web portal logins also pass through Kong, so the 100 requests/minute limit applies in one place.
+   - **Endpoints without a token** (login, MFA verification, account setup, refresh): the BFF is recognized from its `basic-auth` consumer (§10.5.4). For BFF consumers, Kong forwards `X-Client-IP` and keys the rate limit on it; for anonymous requests, Kong fills it with the connection IP. Web portal logins also pass through Kong, so the 100 requests/minute limit applies in one place.
    - **Endpoints with an Access Token:** the BFF sends no Basic credentials. `X-Client-IP` is trusted only when the token's `aud` is a web portal, because only the BFF server holds that token; otherwise (Mobile Approval, API clients) Kong fills it with the connection IP. The rate limit is counted per user (`identity_id`), not per IP.
    - **Accepted risk:** whoever holds a leaked portal token can forge `X-Client-IP`. The token leak itself is already the bigger incident.
 6. **Audit:** the user's IP and the caller's identity (the BFF `client_id`) are logged together.
@@ -2717,6 +2963,9 @@ A standalone backend service, at the same level as the Authentication Module, th
 |---|---|---|---|
 | 1.0.0 | 2026-06-30 | Platform Architecture Team | Initial draft |
 | 1.1.0 | 2026-12-26 | Platform Architecture Team | Set the security key (FIDO2) as the licensed premium factor; named `GetMfaPolicy`, `GetRoles`, and `CheckPermission`; renamed the secret issuance permission to `auth.client_secret.issue` |
+| 1.2.0 | 2027-01-02 | Platform Architecture Team | Account setup before tokens are issued (FR-LOGIN-007, `/auth/setup/*`, `SETUP_REQUIRED`) for mandatory password changes, mobile verification, and MFA enrollment |
+| 1.3.0 | 2027-01-02 | Platform Architecture Team | Forgot password for Bank Administrators (`/auth/admin/password/forgot`); reset tokens bound to a realm; a reset renews the expiry and clears `force_password_change`; an expired reset token no longer changes the password state |
+| 1.4.0 | 2027-01-02 | Platform Architecture Team | Account security actions by Bank Administrators (FR-LOGIN-008, §11.8): force logout, force password change, and unlock; the `unlock-bank-admin` emergency command; `AdminForceLogout` defined; the admin version of `DELETE /auth/sessions` replaced |
 
 **Review Required From:** Security Architecture, Platform Engineering, Compliance, QA Lead, Mobile Engineering Lead
 

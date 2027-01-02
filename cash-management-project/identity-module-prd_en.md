@@ -1,11 +1,11 @@
 # Product Requirements Document
 ## Identity Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.2.0
+**Document Version:** 0.4.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-26
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD)
+**Date:** 2027-01-02
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `bank-administration-portal-prd_en.md` (Bank Administration Portal PRD)
 
 ---
 
@@ -383,6 +383,8 @@ The **Identity Bounded Context** is a self-contained domain responsible for:
 - `IdentityRef` contains `identity_id`, `principal_type`, `corporate_id` (empty for the bank realm), and `effective_status`. This `corporate_id` is the source of the `corporate_id` claim in the access token.
 - `NOT_FOUND` is identical whether the corporate does not exist, the user does not exist, or the identity has been anonymized. SUSPENDED or DEACTIVATED identities are still returned with their status; Authentication makes the response to the user uniform so it does not enable enumeration.
 
+**Account security actions:** Authentication calls `ValidateIdentities` to learn the target user's principal type and corporate before checking the Bank Administrator's permission (FR-LOGIN-008 Authentication PRD).
+
 **Events (asynchronous, Kafka):** Authentication subscribes to `IdentitySuspended`, `IdentityDeactivated`, `IdentityReactivated`, and `ContactVerified`; all four also apply to API clients (`principal_type = API_CLIENT`). Suspension and deactivation trigger force logout and refresh token revocation; a verified contact change becomes the next OTP channel. Authentication's status cache (5-minute TTL, R-003 of the Authentication PRD) is invalidated by these events, so deactivation does not wait for the TTL to expire.
 
 **Reverse direction:** Identity subscribes to `LoginSucceeded` from Authentication only to update last login (dormancy). Identity never calls Authentication synchronously.
@@ -563,7 +565,7 @@ For the bank realm, effective status equals identity status. Only `ACTIVE` may p
 
 **FR-IDN-007: Identity Queries by Admins**
 - Corporate admins can list and view identities in their own corporate, filtering by principal type, status, and name/username search.
-- Bank Administrators can view bank-realm identities and identities of any corporate.
+- Bank Administrators who hold the `identity.admin.read` permission can view bank-realm identities and identities of any corporate, together with their API clients and change requests (§11.4).
 - The ID number (NIK/passport) is masked by default; showing the full value requires an explicit action recorded in audit (`SensitiveDataViewed`).
 
 ## 8.2 Maker-Signer
@@ -682,14 +684,16 @@ Email and mobile number are each globally unique among `UNVERIFIED` or `VERIFIED
 - Valid for 30 minutes from sending.
 - At most 5 wrong attempts per code; after that the code is void and the user must request a new one.
 - Resend: at most 5 times per contact change, with at least 60 seconds between sends.
-- Can only be entered by the identity's owner in an authenticated session (token `sub` = the contact's owner).
+- Can only be entered by the identity's owner in an authenticated session (token `sub` = the contact's owner), or through Authentication during account setup (FR-CONTACT-004).
 
 **FR-CONTACT-004: New User Contacts**
-- A new user's email becomes `VERIFIED` when their first login succeeds (from the `LoginSucceeded` event), because the initial password is only sent to that email.
+- A new user's email becomes `VERIFIED` when their account setup is complete (from the `LoginSucceeded` event, which is emitted only after every step is done), because the initial password is only sent to that email.
 - A new user's mobile is verified at first login, after the mandatory password change and before MFA enrollment, with the same code as FR-CONTACT-003.
+- During account setup the user has no Access Token, so they cannot call `/me/contacts/*`. Authentication requests and checks the code through the `SendPhoneVerification` and `VerifyPhone` RPCs (§11.5), after the user's password has been proven correct (FR-LOGIN-007 Authentication PRD).
+- If the mobile is already `VERIFIED`, both RPCs still send and check a code as proof of possession; the contact status does not change and `ContactVerified` is not emitted again.
 
 **FR-CONTACT-005: Providing Contacts to Notification**
-`GetContactPoints(identity_id, purpose)` (gRPC, Notification and Authentication only) returns `VERIFIED` contacts. Exception: `purpose = INITIAL_CREDENTIAL` returns the `UNVERIFIED` email of an identity that has never logged in. DEACTIVATED or ANONYMIZED identities return no contacts.
+`GetContactPoints(identity_id, purpose)` (gRPC, Notification and Authentication only) returns `VERIFIED` contacts. Exception: `purpose = INITIAL_CREDENTIAL` and `PASSWORD_RESET` return the `UNVERIFIED` email of an identity that has never logged in, so a user whose initial password has expired can still receive a reset link. DEACTIVATED or ANONYMIZED identities return no contacts.
 
 ## 8.5 API Clients
 
@@ -725,11 +729,13 @@ BANK_ADMINISTRATORs are created, changed, suspended, and deactivated through mak
 - A Bank Administrator may submit any request on any corporate's identities with `bank_assisted = true` and a mandatory `request_letter_ref` (without it → `ERR-CR-010`).
 - Maker and signer are both Bank Administrators.
 - May break the Minimum Admin Rule (FR-LIFE-005).
+- Bank Administrators can only sign, reject, or cancel requests created by Bank Administrators. Requests created by corporate admins are read-only to them.
 - Bank-assisted requests are visible to the corporate's admins (read-only) and trigger a notification to all active admins of that corporate.
 
 **FR-BANK-004: Break-Glass Bootstrap**
 - An administrative command `identity-service bootstrap-bank-admins`, run inside the Identity container (`docker compose exec`); there is no REST or gRPC endpoint for it.
 - Can only run when the bank realm has fewer than two ACTIVE BANK_ADMINISTRATORs.
+- Admins locked out by failed logins remain ACTIVE, so this procedure does not apply to them. They are unlocked through the Authentication emergency command (FR-LOGIN-008 Authentication PRD).
 - Creates exactly two BANK_ADMINISTRATORs at once; must cite the written approval numbers of two officers (e.g., CISO and Head of Operations).
 - Emits `BreakGlassBootstrapExecuted` and an alert to the security team.
 - Neither identity has a role yet. The bootstrap continues in Authority with the `bootstrap-bank-roles` command, which gives one person the maker role and the other the signer role (Authority PRD).
@@ -764,7 +770,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 | BR-IDN-007 | Every realm has at least two ACTIVE admins, including at least one maker and one signer (FR-LIFE-005), except as a result of bank-assisted actions, Fraud, dormancy, or corporate closure |
 | BR-IDN-008 | Reactivation from a `FRAUD` suspension only by Bank Administrators |
 | BR-IDN-009 | Email and mobile are globally unique among ACTIVE/SUSPENDED identities, with no exception for the same person; shared emails are not allowed; contacts are released when the identity is deactivated |
-| BR-IDN-010 | Only `VERIFIED` contacts are used for OTP; new contacts are verified by their owner in an authenticated session |
+| BR-IDN-010 | Only `VERIFIED` contacts are used for OTP; new contacts are verified by their owner in an authenticated session or during account setup |
 | BR-IDN-011 | Verification codes and initial passwords are never placed in Kafka events |
 | BR-IDN-012 | Bank assistance is always available and always requires the corporate's official request letter number |
 | BR-IDN-013 | A corporate identity's corporate is determined from the caller's token claims, never from the request body |
@@ -828,7 +834,7 @@ A deletion request from an active user is processed as `DEACTIVATE_IDENTITY` by 
 **As a** new user, **I want** to set up my account at first login, **so that** my account is secure from the start.
 
 **Acceptance Criteria:**
-- Logging in with the initial password from email succeeds and the email becomes verified
+- Logging in with the initial password from email opens account setup; the email becomes verified once every step is complete
 - The user must change the password before continuing
 - The user must verify their mobile number before MFA enrollment
 - An initial password past its validity cannot be used
@@ -950,12 +956,13 @@ Transport, contract, and port rules follow §4 of the Platform Conventions:
 | Identity queries, request submission/signing, contact verification | REST (§11) | Corporate Portal BFF and Bank Administration Portal BFF via the internal API Gateway; Mobile Approval via the public API Gateway (request queries, sign, and reject only) |
 | `ResolveIdentity`, `ResolveClient` | gRPC `InternalIdentityService` | Authentication |
 | `GetContactPoints` | gRPC `InternalIdentityService` | Notification, Authentication |
+| `SendPhoneVerification`, `VerifyPhone` | gRPC `InternalIdentityService` | Authentication |
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `ValidateInitialAdmins`, `CreateInitialAdmins` | gRPC `InternalIdentityService` | Corporate |
-| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow |
+| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow, Authentication |
 | `CheckPermission`, `CheckAdminRemoval`, `ListCorporates`, `SendSecureMessage` | Outbound gRPC | Identity as client |
 
-- The REST port is only for Kong; the gRPC port is only for Authentication, Notification, Corporate, Workflow, and Fraud/Risk. Callers per RPC: `ResolveIdentity`/`ResolveClient` only Authentication; `GetContactPoints` only Notification and Authentication; `SuspendIdentity` only Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` only Corporate; `ValidateIdentities` only Workflow. This is a design rule (§5.2 of the Platform Conventions); Docker Compose has no network enforcement, so any container on the internal network can technically call any RPC.
+- The REST port is only for Kong; the gRPC port is only for Authentication, Notification, Corporate, Workflow, and Fraud/Risk. Callers per RPC: `ResolveIdentity`/`ResolveClient` only Authentication; `GetContactPoints` only Notification and Authentication; `SendPhoneVerification`/`VerifyPhone` only Authentication; `SuspendIdentity` only Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` only Corporate; `ValidateIdentities` only Workflow and Authentication. This is a design rule (§5.2 of the Platform Conventions); Docker Compose has no network enforcement, so any container on the internal network can technically call any RPC.
 - The REST caller's identity comes from the `X-Authenticated-User` header forwarded by the API Gateway (§6 of the Platform Conventions); Identity rejects requests without a valid header.
 - Error handling, code parity, and observability follow §8 of the Platform Conventions.
 
@@ -1070,6 +1077,19 @@ The caller's profile: name, position, principal type, corporate, contacts with v
 
 Reachable only from the Bank Administration Portal BFF through the internal API Gateway; the token must have the Bank Administration Portal `aud`.
 
+- **Permissions:** every `GET` endpoint requires `identity.admin.read`; submitting and cancelling `identity.request.submit`; signing and rejecting `identity.request.sign`. Without the permission → `ERR-CR-007`; Authority unavailable → `ERR-CR-008`.
+- **Lists** return `items`, `page`, `page_size` (max. 100), and `total`.
+
+### GET /api/v1/identity/admin/users/{identity_id}
+Detail of one identity in the bank realm or any corporate. The content is the same as the detail in §11.1, plus `realm`, `corporate_id` (empty for the bank realm), `version`, and `open_request_id` (empty when there is no `PENDING` request). Contacts and the ID number are masked. Not found → `ERR-IDN-001`.
+
+### POST /api/v1/identity/admin/users/{identity_id}/national-id/reveal
+Same as §11.1 for any identity. Requires the `identity.pii.reveal` permission; recorded as `SensitiveDataViewed`.
+
+### GET /api/v1/identity/admin/corporates/{corporate_id}/api-clients
+### GET /api/v1/identity/admin/corporates/{corporate_id}/api-clients/{identity_id}
+List and detail of one corporate's API clients, with the same content as §11.1. An API client of another corporate → `ERR-IDN-001`.
+
 ### GET /api/v1/identity/admin/corporates/{corporate_id}/users
 ### GET /api/v1/identity/admin/corporates/{corporate_id}/change-requests
 Same as §11.1 and §11.2 for a given corporate.
@@ -1077,13 +1097,42 @@ Same as §11.1 and §11.2 for a given corporate.
 ### GET /api/v1/identity/admin/bank-users
 Lists BANK_ADMINISTRATORs.
 
+### GET /api/v1/identity/admin/change-requests
+Lists requests across corporates and the bank realm, ordered by nearest `expires_at`. Query: `realm` (`BANK`, `CORPORATE`), `corporate_id`, `status`, `request_type`, `mine`, `signable`, `page`, `page_size`. `signable` contains only `PENDING` requests created by another Bank Administrator and not about the caller.
+
+**Response 200 (`data`):**
+```json
+{
+  "items": [
+    {
+      "request_id": "b2f6c1d4-7e35-4a09-9c81-0d4e5f6a7b08",
+      "request_type": "CHANGE_CONTACT",
+      "realm": "CORPORATE",
+      "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
+      "target_identity_id": "5b1e0c1a-0001-4c1e-9a10-000000000001",
+      "status": "PENDING",
+      "bank_assisted": "true",
+      "maker_identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+      "submitted_at": "2027-01-02T02:00:00Z",
+      "expires_at": "2027-01-09T02:00:00Z"
+    }
+  ],
+  "page": "1",
+  "page_size": "20",
+  "total": "1"
+}
+```
+
+### GET /api/v1/identity/admin/change-requests/{request_id}
+Same as the detail in §11.2, plus `realm`, `corporate_id`, `bank_assisted`, and `request_letter_ref`. While the request is `PENDING`, the proposed email and mobile are shown in full so the signer can match them against the letter; once decided, both are masked. The ID number is always masked. Not found → `ERR-CR-001`.
+
 ### POST /api/v1/identity/admin/change-requests
 Same as §11.2, plus:
 - `corporate_id` is required for corporate targets;
 - `bank_assisted` (`"true"`) and `request_letter_ref` are required for changes to corporate identities.
 
 ### POST /api/v1/identity/admin/change-requests/{request_id}/sign | /reject | /cancel
-Same as §11.2.
+Same as §11.2, but only for requests created by a Bank Administrator. Requests created by a corporate admin → `ERR-CR-007`.
 
 ## 11.5 Internal gRPC Contract (`probopass.identity.v1.InternalIdentityService`)
 
@@ -1092,10 +1141,12 @@ Same as §11.2.
 | `ResolveIdentity` | Authentication | `realm`, `company_code`, `username` | `identity_id`, `principal_type`, `corporate_id`, `effective_status`; or `NOT_FOUND` error |
 | `ResolveClient` | Authentication | `client_id` | `identity_id`, `corporate_id`, `effective_status`, `ip_allowlist`; or `NOT_FOUND` |
 | `GetContactPoints` | Notification, Authentication | `identity_id`, `purpose` | list of `contact_type`, `value`, `status` |
+| `SendPhoneVerification` | Authentication | `identity_id` | `masked_phone`; or `ERR-CONTACT-003` with `retry_after` |
+| `VerifyPhone` | Authentication | `identity_id`, `code` | `status` (`VERIFIED`); or `ERR-CONTACT-001`, `ERR-CONTACT-002`, `ERR-CONTACT-004` |
 | `SuspendIdentity` | Fraud/Risk | `identity_id`, `case_ref`, `note` | `identity_id`, `status`, `status_reason` |
 | `ValidateInitialAdmins` | Corporate | `company_code`, `admins[]` (`ref`, username, profile, email, mobile) | `violations[]` (`ref`, `field`, `reason`) |
 | `CreateInitialAdmins` | Corporate | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; or `violations[]`, `CORPORATE_NOT_PROJECTED` (retryable), `ERR-IDN-007`, `ERR-IDN-008` |
-| `ValidateIdentities` | Workflow | `identity_ids[]` | per identity: `principal_type`, `corporate_id`, `effective_status`; or `NOT_FOUND` |
+| `ValidateIdentities` | Workflow, Authentication | `identity_ids[]` | per identity: `principal_type`, `corporate_id`, `effective_status`; or `NOT_FOUND` |
 
 ---
 
@@ -1269,6 +1320,7 @@ CREATE TABLE change_requests (
 CREATE UNIQUE INDEX uq_change_requests_pending_lock ON change_requests(lock_key) WHERE status = 'PENDING';
 CREATE INDEX idx_change_requests_corp_status ON change_requests(corporate_id, status, submitted_at DESC);
 CREATE INDEX idx_change_requests_expiry ON change_requests(expires_at) WHERE status = 'PENDING';
+CREATE INDEX idx_change_requests_status_expiry ON change_requests(status, expires_at, id);   -- cross-corporate list (§11.4)
 ```
 
 ### corporate_onboardings
@@ -1701,15 +1753,19 @@ sequenceDiagram
     U->>AS: Login with initial password
     AS->>ID: ResolveIdentity
     ID-->>AS: ACTIVE
-    AS-->>U: Password change required
+    AS-->>U: SETUP_REQUIRED, setup_token
+    U->>AS: Change password
+    U->>AS: Request mobile verification code
+    AS->>ID: SendPhoneVerification
+    ID->>NF: SendSecureMessage (code to mobile)
+    U->>AS: Mobile verification code
+    AS->>ID: VerifyPhone
+    ID->>KB: ContactVerified
+    ID-->>AS: VERIFIED
+    U->>AS: MFA enrollment (TOTP/SMS to the verified mobile)
+    U->>AS: Complete setup
     AS->>KB: LoginSucceeded
     KB->>ID: First login → email VERIFIED, last_login_at set
-    U->>AS: Change password
-    U->>ID: Request mobile verification (contacts/resend)
-    ID->>NF: SendSecureMessage (code to mobile)
-    U->>ID: contacts/verify (code)
-    ID->>KB: ContactVerified
-    U->>AS: MFA enrollment (TOTP/SMS to the verified mobile)
 ```
 
 ## 15.6 Deactivation and Force Logout
@@ -1835,8 +1891,8 @@ sequenceDiagram
 ## 16.3 Caller Authentication and Authorization
 
 - **REST:** only from the public/internal API Gateways (§5 of the Platform Conventions). The caller's identity comes from the `X-Authenticated-User` header (§6 of the Platform Conventions): `identity_id`, `corporate_id`, `aud`, `aal`. `/api/v1/identity/admin/*` endpoints only accept tokens with the Bank Administration Portal `aud` and `principal_type` BANK_ADMINISTRATOR (re-checked against the Identity database, not only from the token).
-- **gRPC:** callers per RPC (§10.5), as a design rule without network enforcement. `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` only from Corporate; `ValidateIdentities` only from Workflow.
-- **Action authorization:** `CheckPermission` with Authority to submit, sign, reject, and reveal ID numbers. Fail secure when Authority is unavailable.
+- **gRPC:** callers per RPC (§10.5), as a design rule without network enforcement. `SuspendIdentity` only from Fraud/Risk; `ResolveIdentity`/`ResolveClient` only from Authentication; `GetContactPoints` only from Notification and Authentication; `SendPhoneVerification`/`VerifyPhone` only from Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` only from Corporate; `ValidateIdentities` only from Workflow and Authentication.
+- **Action authorization:** `CheckPermission` with Authority to submit, sign, reject, reveal ID numbers, and for every read under `/admin/*` (`identity.admin.read`). Fail secure when Authority is unavailable.
 - **Caller status:** a caller whose identity is no longer ACTIVE is rejected even if their token is still valid, because Identity checks the caller's status in its own database on every write action.
 
 ## 16.4 Personal Data Protection
@@ -1844,7 +1900,7 @@ sequenceDiagram
 | Data | Classification | Storage | Display |
 |---|---|---|---|
 | ID number (NIK/passport) | Specific/sensitive personal data | Encrypted (Vault Transit) | Masked; full value only through an audited `reveal` action |
-| Email, mobile number | Personal data | Encrypted + HMAC blind index | Partially masked in lists; full in detail for admins of the same corporate |
+| Email, mobile number | Personal data | Encrypted + HMAC blind index | Partially masked in lists; full in detail for admins of the same corporate. For Bank Administrators: masked in the identity detail, full only in the detail of a request that is still `PENDING` |
 | Full name, position | Personal data | Encrypted | Shown to admins of the same corporate and Bank Administrators |
 | Username, `identity_id`, status | Operational data | Plain | Shown |
 
@@ -2094,6 +2150,8 @@ Support email-based resolution for F-006 of the Authentication PRD; global email
 |---|---|---|---|
 | 0.1.0 | 2026-12-21 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Initial admins are created through `CreateInitialAdmins` from Corporate, replacing `ONBOARD_CORPORATE`; API client license removed; last maker/signer protected through `CheckAdminRemoval`; added `ValidateIdentities`; Authorization renamed to Authority |
+| 0.3.0 | 2027-01-02 | Platform Architecture Team | Bank admin endpoints for identity detail, API clients, and cross-corporate request list and detail; the `identity.admin.read` permission; `SendPhoneVerification` and `VerifyPhone` RPCs for account setup; `LoginSucceeded` is emitted at the end of the first login; reset links may be sent to the email of a user who has never logged in |
+| 0.4.0 | 2027-01-02 | Platform Architecture Team | Authentication becomes a caller of `ValidateIdentities` for account security actions; clarified that break-glass does not apply to locked admins |
 
 **Review Required From:** Security Architecture, Platform Engineering, Compliance (Personal Data Protection), Corporate Banking Operations, QA Lead
 

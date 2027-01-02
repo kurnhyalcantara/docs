@@ -1,11 +1,11 @@
 # Product Requirements Document
 ## Workflow Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.2.0
+**Document Version:** 0.3.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-26
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD)
+**Date:** 2027-01-02
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `authentication-module-prd_en.md` (Authentication Module PRD), `identity-module-prd_en.md` (Identity Module PRD), `bank-administration-portal-prd_en.md` (Bank Administration Portal PRD)
 
 ---
 
@@ -1286,7 +1286,7 @@ Accepts only tokens whose `aud` is the Bank Administration Portal.
 | `GET /api/v1/workflow/admin/definitions` | List definitions, including inactive ones | `workflow.definition.read` | — |
 | `GET /api/v1/workflow/admin/definitions/{definition_id}/versions` | Definition versions | `workflow.definition.read` | `ERR-WFL-003` |
 | `POST /api/v1/workflow/admin/definition-changes` | Submit a creation, change, or deactivation | `workflow.definition.submit` | `ERR-WFL-003`, `ERR-WFL-007`, `ERR-WFA-010` |
-| `GET /api/v1/workflow/admin/approvals` and `/{approval_id}` | List and detail of definition submissions | `workflow.definition.read` | `ERR-WFA-001` |
+| `GET /api/v1/workflow/admin/approvals` and `/{approval_id}` | List and detail of definition submissions. List query: `status`, `mine`, `actionable`, `page`, `page_size` (max. 100) | `workflow.definition.read` | `ERR-WFA-001` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/approve` | Approve; same body as §11.4 | `workflow.definition.approve` | `ERR-WFA-001..006`, `ERR-WFA-009` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/reject` | Reject with a reason | `workflow.definition.approve` | `ERR-WFA-001..003`, `ERR-WFA-005`, `ERR-WFA-009` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/cancel` | Cancel by the submitter | `workflow.definition.submit` | `ERR-WFA-001`, `ERR-WFA-003` |
@@ -1312,6 +1312,66 @@ Accepts only tokens whose `aud` is the Bank Administration Portal.
 }
 ```
 **Response 200:** `data` contains `approval_id`, `status` (`PENDING`), `content_digest`, and `expires_at`.
+
+### GET /api/v1/workflow/admin/approvals
+Contains only definition submissions (`subject_type` `DEFINITION`). Corporate configuration submissions never appear here.
+
+| Query | Meaning |
+|---|---|
+| `status` | One of the submission statuses |
+| `mine` | `"true"`: submitted by the caller |
+| `actionable` | `"true"`: `PENDING`, not expired, not submitted by the caller, and the caller holds `workflow.definition.approve` |
+
+- Without the `workflow.definition.approve` permission, `actionable=true` returns an empty list, not an error.
+- Order: nearest `expires_at` when `actionable=true`; otherwise newest `submitted_at`.
+
+**Response 200 (`data`):**
+```json
+{
+  "items": [
+    {
+      "approval_id": "d5f3b8c1-63e2-4a1d-9b88-4a2e3f0c7b31",
+      "action": "ACTIVATE_VERSION",
+      "definition_id": "8e1a7b63-7a1f-4c1c-8b64-2d3a8a7a2b21",
+      "transaction_type": "DOMESTIC_TRANSFER",
+      "status": "PENDING",
+      "reason": "Raising the rule limit",
+      "submitted_by": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+      "submitted_at": "2027-01-02T03:00:00Z",
+      "expires_at": "2027-01-09T03:00:00Z"
+    }
+  ],
+  "page": "1",
+  "page_size": "20",
+  "total": "1"
+}
+```
+
+### GET /api/v1/workflow/admin/approvals/{approval_id}
+Contains the differences from the active version. `base_version_id` is empty for a new definition.
+
+**Response 200 (`data`):**
+```json
+{
+  "approval_id": "d5f3b8c1-63e2-4a1d-9b88-4a2e3f0c7b31",
+  "subject_type": "DEFINITION",
+  "action": "ACTIVATE_VERSION",
+  "definition_id": "8e1a7b63-7a1f-4c1c-8b64-2d3a8a7a2b21",
+  "version_id": "a7c9d2e3-8b75-4c20-9e3f-0d4b6f8c2a15",
+  "base_version_id": "b2d0c8ef-4c63-4b8f-9a66-1d8a1a7f3c12",
+  "transaction_type": "DOMESTIC_TRANSFER",
+  "status": "PENDING",
+  "reason": "Raising the rule limit",
+  "submitted_by": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+  "submitted_at": "2027-01-02T03:00:00Z",
+  "expires_at": "2027-01-09T03:00:00Z",
+  "content_digest": "sha256:7c1d4e9a2b5f8036c9e2d5a8b1f4e7c0a3d6b9e2f5c8a1d4b7e0c3f6a9d2b5e8",
+  "changes": [
+    { "path": "max_rules", "change": "MODIFIED", "before": "10", "after": "20" }
+  ],
+  "warnings": []
+}
+```
 
 ## 11.6 Internal gRPC Contract (`probopass.workflow.v1.InternalWorkflowService`)
 
@@ -2309,6 +2369,7 @@ Phase 1 already covers amount-based approval, sequential Checker and Signer stag
 |---|---|---|---|
 | 0.1.0 | 2026-12-25 | Platform Architecture Team | Initial draft |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Closed OQ-05; referenced `CheckPermissions` and `ValidateIdentities`; aligned §16.4 with role separation in Authority |
+| 0.3.0 | 2027-01-02 | Platform Architecture Team | Wrote down the queries, order, and response content of `GET /admin/approvals` for definition submissions |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

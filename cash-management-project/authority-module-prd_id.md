@@ -1,11 +1,11 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Authority — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.4.0
+**Versi Dokumen:** 0.7.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-26
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `corporate-module-prd_id.md` (PRD Modul Corporate), `identity-module-prd_id.md` (PRD Modul Identity), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `workflow-module-prd_id.md` (PRD Modul Workflow)
+**Tanggal:** 2027-01-02
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `corporate-module-prd_id.md` (PRD Modul Corporate), `identity-module-prd_id.md` (PRD Modul Identity), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `workflow-module-prd_id.md` (PRD Modul Workflow), `bank-administration-portal-prd_id.md` (PRD Bank Administration Portal)
 
 ---
 
@@ -308,7 +308,7 @@ flowchart TB
 ### Authority → Authentication
 **Relasi:** Customer/Supplier, Authority sebagai Upstream.
 **Sinkron [P]:** `GetRoles` saat Access Token diterbitkan atau diperbarui. Bila gagal, token diterbitkan dengan `roles` kosong: pengguna tetap login, tetapi penyaringan awal menutup endpoint admin sampai token diperbarui.
-`CheckPermission` dipanggil sebelum `client_secret` diterbitkan (`auth.client_secret.issue`).
+`CheckPermission` dipanggil sebelum `client_secret` diterbitkan (`auth.client_secret.issue`) dan sebelum tindakan keamanan akun oleh Bank Administrator (`auth.admin.read`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock`).
 
 ### Identity → Authority
 **Relasi:** Identity sebagai Upstream [C]; Authority memakai Anti-Corruption Layer.
@@ -481,8 +481,8 @@ Prioritas: **Must** wajib untuk MVP, **Should** diharapkan pada MVP, **Could** d
 **Pascakondisi:** Tidak ada perubahan data.
 
 ### FR-ROL-003: Melihat Kewenangan Sendiri
-**Prioritas:** Should · **Tahap:** MVP · **Aktor:** Semua pengguna  
-**Deskripsi:** Setiap pengguna dapat melihat peran, limit, dan rekeningnya.  
+**Prioritas:** Must · **Tahap:** MVP · **Aktor:** Semua pengguna  
+**Deskripsi:** Setiap pengguna, termasuk Bank Administrator, dapat melihat peran, izin, limit, dan rekeningnya. Portal memakai izin ini untuk menampilkan menu.  
 **Aturan bisnis:** BR-AZ-011 · **User story:** US-AZ-015  
 **Prasyarat:** Pengguna sudah login.  
 **Alur utama:**
@@ -1066,7 +1066,7 @@ Seluruh user story berada di bounded context Authority.
 |---|---|---|---|
 | FR-ROL-001 | Must | US-AZ-001 | BR-AZ-003, BR-AZ-015 |
 | FR-ROL-002 | Must | US-AZ-015 | BR-AZ-011 |
-| FR-ROL-003 | Should | US-AZ-015 | BR-AZ-011 |
+| FR-ROL-003 | Must | US-AZ-015 | BR-AZ-011 |
 | FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 |
 | FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 |
 | FR-ASG-003 | Must | US-AZ-005 | BR-AZ-001, BR-AZ-002, BR-AZ-013 |
@@ -1222,13 +1222,13 @@ Kontrak respons mengikuti §7 Konvensi Platform: galat bisnis memakai HTTP 200 d
 
 ## 11.1 Peran, Izin, dan Kode Galat
 
-Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah usulan sampai PRD Transaction ada (A-02). Izin `license.*` berasal dari PRD Product License.
+Nama izin mengikuti PRD modul pemiliknya. Izin `transaction.payment.*` adalah usulan sampai PRD Transaction ada (A-02). Izin `license.*` berasal dari PRD Product License. Izin `auth.*` berasal dari PRD Autentikasi; maker dan signer bank sama-sama memegang izin tindakan keamanan akun agar admin yang terkunci dapat dibuka rekannya.
 
 | Peran | Tipe principal | Fungsi admin | Izin | Cakupan |
 |---|---|---|---|---|
-| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read` | `BANK`, `ANY_CORPORATE` |
-| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | Izin `bank_viewer` ditambah `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
-| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | Izin `bank_viewer` ditambah `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
+| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `identity.admin.read`, `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read`, `auth.admin.read` | `BANK`, `ANY_CORPORATE` |
+| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | Izin `bank_viewer` ditambah `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock` | `BANK`, `ANY_CORPORATE` |
+| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | Izin `bank_viewer` ditambah `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
 | `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit`, `auth.client_secret.issue` | `OWN_CORPORATE` |
 | `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve`, `auth.client_secret.issue` | `OWN_CORPORATE` |
@@ -1270,7 +1270,7 @@ Seluruh path berawalan `/api/v1/authority`. Korporasi diambil dari token.
 
 | ID | Method dan path | Tujuan | Izin | Galat khusus |
 |---|---|---|---|---|
-| API-AZ-01 | `GET /me` | Kewenangan sendiri | Login saja | — |
+| API-AZ-01 | `GET /me` | Kewenangan sendiri. Juga menerima token Bank Administration Portal | Login saja | — |
 | API-AZ-02 | `GET /roles` | Peran yang dapat diberikan di korporasi | `authority.user.read` | — |
 | API-AZ-03 | `GET /users` | Daftar kewenangan. Query: `role`, `principal_type`, `authority_status`, `page`, `page_size` (maks. 100) | `authority.user.read` | — |
 | API-AZ-04 | `GET /users/{identity_id}` | Kewenangan satu pengguna | `authority.user.read` | `ERR-AZ-001` |
@@ -1394,7 +1394,27 @@ Seluruh path berawalan `/api/v1/authority`. Korporasi diambil dari token.
 { "reason": "Limit terlalu tinggi untuk jabatannya" }
 ```
 
-Daftar mengembalikan `items`, `page`, `page_size`, dan `total`. API-AZ-10 dan 11 mengembalikan `request_id` dan `status`. Isi API-AZ-01 sama dengan API-AZ-04 tanpa `open_request_id`.
+Daftar mengembalikan `items`, `page`, `page_size`, dan `total`. API-AZ-10 dan 11 mengembalikan `request_id` dan `status`.
+
+### API-AZ-01 — GET /api/v1/authority/me
+Identitas hanya diambil dari `X-Authenticated-User`; endpoint ini tidak memiliki parameter. Isinya sama dengan API-AZ-04 tanpa `open_request_id`, ditambah `permissions`.
+
+**Response 200 (`data`), contoh Bank Administrator:**
+```json
+{
+  "identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+  "principal_type": "BANK_ADMINISTRATOR",
+  "corporate_id": "",
+  "authority_status": "EFFECTIVE",
+  "roles": [ { "code": "bank_viewer", "assigned_at": "2026-12-26T07:00:00Z" } ],
+  "permissions": ["auth.admin.read", "authority.admin.read", "corporate.admin.read", "identity.admin.read", "license.admin.read", "workflow.definition.read"],
+  "limits": [],
+  "accounts": [],
+  "version": "1"
+}
+```
+- `permissions` adalah gabungan izin dari seluruh peran, tanpa duplikat dan diurutkan menurut abjad.
+- `permissions` hanya untuk tampilan. Keputusan akses tetap memakai `CheckPermission` (BR-AZ-015).
 
 ## 11.3 API Bank Administrator
 
@@ -2189,6 +2209,9 @@ Seluruh perubahan berikut sudah diterapkan pada 2026-12-26.
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menetapkan pemisahan peran maker dan signer (BR-AZ-017), limit untuk Maker dan Signer (BR-AZ-018), dan limit harian gabungan (BR-AZ-019) |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Menambahkan izin `license.*` ke katalog peran |
 | 0.4.0 | 2026-12-26 | Platform Architecture Team | Menambahkan `CheckAdminRemoval` dan izin `auth.client_secret.issue`; penyesuaian di PRD lain sudah diterapkan |
+| 0.5.0 | 2027-01-02 | Platform Architecture Team | Menambahkan izin `identity.admin.read` ke `bank_viewer`, sehingga `bank_maker` dan `bank_signer` ikut memilikinya |
+| 0.6.0 | 2027-01-02 | Platform Architecture Team | `GET /me` menerima token Bank Administration Portal dan mengembalikan `permissions`; FR-ROL-003 menjadi Must |
+| 0.7.0 | 2027-01-02 | Platform Architecture Team | Menambahkan izin `auth.admin.read` ke `bank_viewer`, serta `auth.session.revoke`, `auth.password.force_change`, dan `auth.account.unlock` ke `bank_maker` dan `bank_signer` |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

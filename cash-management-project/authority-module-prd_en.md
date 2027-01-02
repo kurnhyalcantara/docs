@@ -1,11 +1,11 @@
 # Product Requirements Document
 ## Authority Module — Cash Management Platform (Corporate Banking)
 
-**Document Version:** 0.4.0
+**Document Version:** 0.7.0
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
-**Date:** 2026-12-26
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `corporate-module-prd_en.md` (Corporate Module PRD), `identity-module-prd_en.md` (Identity Module PRD), `authentication-module-prd_en.md` (Authentication Module PRD), `workflow-module-prd_en.md` (Workflow Module PRD)
+**Date:** 2027-01-02
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `corporate-module-prd_en.md` (Corporate Module PRD), `identity-module-prd_en.md` (Identity Module PRD), `authentication-module-prd_en.md` (Authentication Module PRD), `workflow-module-prd_en.md` (Workflow Module PRD), `bank-administration-portal-prd_en.md` (Bank Administration Portal PRD)
 
 ---
 
@@ -308,7 +308,7 @@ flowchart TB
 ### Authority → Authentication
 **Relationship:** Customer/Supplier, Authority is Upstream.
 **Synchronous [P]:** `GetRoles` when an Access Token is issued or refreshed. On failure the token is issued with empty `roles`: the user stays logged in, but the coarse filter closes admin endpoints until the token is refreshed.
-`CheckPermission` is called before a `client_secret` is issued (`auth.client_secret.issue`).
+`CheckPermission` is called before a `client_secret` is issued (`auth.client_secret.issue`) and before account security actions by Bank Administrators (`auth.admin.read`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock`).
 
 ### Identity → Authority
 **Relationship:** Identity is Upstream [C]; Authority uses an Anti-Corruption Layer.
@@ -481,8 +481,8 @@ Priority: **Must** is required for the MVP, **Should** is expected in the MVP, *
 **Postconditions:** No data changes.
 
 ### FR-ROL-003: Viewing My Own Authority
-**Priority:** Should · **Stage:** MVP · **Actor:** All users  
-**Description:** Every user can see their own roles, limits, and accounts.  
+**Priority:** Must · **Stage:** MVP · **Actor:** All users  
+**Description:** Every user, including Bank Administrators, can see their own roles, permissions, limits, and accounts. Portals use these permissions to show menus.  
 **Business rules:** BR-AZ-011 · **User story:** US-AZ-015  
 **Preconditions:** The user is logged in.  
 **Main flow:**
@@ -1066,7 +1066,7 @@ All user stories belong to the Authority bounded context.
 |---|---|---|---|
 | FR-ROL-001 | Must | US-AZ-001 | BR-AZ-003, BR-AZ-015 |
 | FR-ROL-002 | Must | US-AZ-015 | BR-AZ-011 |
-| FR-ROL-003 | Should | US-AZ-015 | BR-AZ-011 |
+| FR-ROL-003 | Must | US-AZ-015 | BR-AZ-011 |
 | FR-ASG-001 | Must | US-AZ-001, US-AZ-003 | BR-AZ-001, BR-AZ-002, BR-AZ-003, BR-AZ-004, BR-AZ-017 |
 | FR-ASG-002 | Must | US-AZ-004 | BR-AZ-003, BR-AZ-004, BR-AZ-012, BR-AZ-017 |
 | FR-ASG-003 | Must | US-AZ-005 | BR-AZ-001, BR-AZ-002, BR-AZ-013 |
@@ -1222,13 +1222,13 @@ The response contract follows §7 of the Platform Conventions: business errors u
 
 ## 11.1 Roles, Permissions, and Error Codes
 
-Permission names follow the owning module's PRD. The `transaction.payment.*` permissions are proposals until the Transaction PRD exists (A-02). The `license.*` permissions come from the Product License PRD.
+Permission names follow the owning module's PRD. The `transaction.payment.*` permissions are proposals until the Transaction PRD exists (A-02). The `license.*` permissions come from the Product License PRD. The `auth.*` permissions come from the Authentication PRD; bank makers and signers both hold the account security permissions so that a locked admin can be unlocked by a colleague.
 
 | Role | Principal type | Admin function | Permissions | Scope |
 |---|---|---|---|---|
-| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read` | `BANK`, `ANY_CORPORATE` |
-| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | `bank_viewer` permissions plus `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit` | `BANK`, `ANY_CORPORATE` |
-| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | `bank_viewer` permissions plus `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve` | `BANK`, `ANY_CORPORATE` |
+| `bank_viewer` | `BANK_ADMINISTRATOR` | — | `identity.admin.read`, `corporate.admin.read`, `authority.admin.read`, `workflow.definition.read`, `license.admin.read`, `auth.admin.read` | `BANK`, `ANY_CORPORATE` |
+| `bank_maker` | `BANK_ADMINISTRATOR` | `MAKER` | `bank_viewer` permissions plus `identity.request.submit`, `corporate.change.submit`, `authority.change.submit`, `workflow.definition.submit`, `license.change.submit`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock` | `BANK`, `ANY_CORPORATE` |
+| `bank_signer` | `BANK_ADMINISTRATOR` | `SIGNER` | `bank_viewer` permissions plus `identity.request.sign`, `corporate.change.approve`, `authority.change.approve`, `workflow.definition.approve`, `license.change.approve`, `auth.session.revoke`, `auth.password.force_change`, `auth.account.unlock` | `BANK`, `ANY_CORPORATE` |
 | `bank_pii_viewer` | `BANK_ADMINISTRATOR` | — | `identity.pii.reveal` | `BANK`, `ANY_CORPORATE` |
 | `corporate_admin` | `CORPORATE_ADMIN` | `MAKER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.submit`, `authority.user.read`, `authority.change.submit`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.manage`, `workflow.config.submit`, `auth.client_secret.issue` | `OWN_CORPORATE` |
 | `corporate_sysadmin` | `CORPORATE_ADMIN` | `SIGNER` | `corporate.profile.read`, `license.corporate.read`, `identity.request.sign`, `authority.user.read`, `authority.change.approve`, `workflow.definition.read`, `workflow.config.read`, `workflow.config.approve`, `auth.client_secret.issue` | `OWN_CORPORATE` |
@@ -1270,7 +1270,7 @@ All paths start with `/api/v1/authority`. The corporate comes from the token.
 
 | ID | Method and path | Purpose | Permission | Specific errors |
 |---|---|---|---|---|
-| API-AZ-01 | `GET /me` | Own authority | Login only | — |
+| API-AZ-01 | `GET /me` | Own authority. Also accepts Bank Administration Portal tokens | Login only | — |
 | API-AZ-02 | `GET /roles` | Roles that can be given in the corporate | `authority.user.read` | — |
 | API-AZ-03 | `GET /users` | Authority list. Query: `role`, `principal_type`, `authority_status`, `page`, `page_size` (max. 100) | `authority.user.read` | — |
 | API-AZ-04 | `GET /users/{identity_id}` | One user's authority | `authority.user.read` | `ERR-AZ-001` |
@@ -1394,7 +1394,27 @@ All paths start with `/api/v1/authority`. The corporate comes from the token.
 { "reason": "The limit is too high for the position" }
 ```
 
-Lists return `items`, `page`, `page_size`, and `total`. API-AZ-10 and 11 return `request_id` and `status`. API-AZ-01 has the same content as API-AZ-04 without `open_request_id`.
+Lists return `items`, `page`, `page_size`, and `total`. API-AZ-10 and 11 return `request_id` and `status`.
+
+### API-AZ-01 — GET /api/v1/authority/me
+The identity is taken only from `X-Authenticated-User`; this endpoint has no parameters. Its content is the same as API-AZ-04 without `open_request_id`, plus `permissions`.
+
+**Response 200 (`data`), Bank Administrator example:**
+```json
+{
+  "identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+  "principal_type": "BANK_ADMINISTRATOR",
+  "corporate_id": "",
+  "authority_status": "EFFECTIVE",
+  "roles": [ { "code": "bank_viewer", "assigned_at": "2026-12-26T07:00:00Z" } ],
+  "permissions": ["auth.admin.read", "authority.admin.read", "corporate.admin.read", "identity.admin.read", "license.admin.read", "workflow.definition.read"],
+  "limits": [],
+  "accounts": [],
+  "version": "1"
+}
+```
+- `permissions` is the union of the permissions of every role, without duplicates and in alphabetical order.
+- `permissions` is for display only. Access decisions still use `CheckPermission` (BR-AZ-015).
 
 ## 11.3 Bank Administrator API
 
@@ -2189,6 +2209,9 @@ All of the following changes were applied on 2026-12-26.
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Set the separation of maker and signer roles (BR-AZ-017), limits for Makers and Signers (BR-AZ-018), and the combined daily limit (BR-AZ-019) |
 | 0.3.0 | 2026-12-26 | Platform Architecture Team | Added the `license.*` permissions to the role catalog |
 | 0.4.0 | 2026-12-26 | Platform Architecture Team | Added `CheckAdminRemoval` and the `auth.client_secret.issue` permission; the changes in other PRDs have been applied |
+| 0.5.0 | 2027-01-02 | Platform Architecture Team | Added the `identity.admin.read` permission to `bank_viewer`, so `bank_maker` and `bank_signer` also hold it |
+| 0.6.0 | 2027-01-02 | Platform Architecture Team | `GET /me` accepts Bank Administration Portal tokens and returns `permissions`; FR-ROL-003 becomes Must |
+| 0.7.0 | 2027-01-02 | Platform Architecture Team | Added the `auth.admin.read` permission to `bank_viewer`, and `auth.session.revoke`, `auth.password.force_change`, and `auth.account.unlock` to `bank_maker` and `bank_signer` |
 
 **Review Required From:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

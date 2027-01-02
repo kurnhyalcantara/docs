@@ -5,7 +5,7 @@
 **Classification:** Internal — Confidential
 **Status:** Draft for Review
 **Date:** 2026-12-28
-**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD), `authentication-module-prd_en.md` (Authentication Module PRD), `workflow-module-prd_en.md` (Workflow Module PRD)
+**Related Documents:** `platform-conventions_en.md` (Backend Platform Conventions), `identity-module-prd_en.md` (Identity Module PRD), `authentication-module-prd_en.md` (Authentication Module PRD), `workflow-module-prd_en.md` (Workflow Module PRD), `bank-administration-portal-prd_en.md` (Bank Administration Portal PRD)
 
 ---
 

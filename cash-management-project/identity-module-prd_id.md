@@ -1,11 +1,11 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Identity — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.2.0
+**Versi Dokumen:** 0.4.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-26
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi)
+**Tanggal:** 2027-01-02
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `bank-administration-portal-prd_id.md` (PRD Bank Administration Portal)
 
 ---
 
@@ -383,6 +383,8 @@ Referensi opak ke suatu identitas yang dipakai konteks lain. Konteks lain tidak 
 - `IdentityRef` berisi `identity_id`, `principal_type`, `corporate_id` (kosong untuk realm bank), dan `effective_status`. `corporate_id` inilah sumber klaim `corporate_id` di access token.
 - `NOT_FOUND` identik baik korporasinya tidak ada, penggunanya tidak ada, maupun identitasnya sudah dianonimisasi. Identitas SUSPENDED atau DEACTIVATED tetap dikembalikan beserta statusnya; Authentication yang menyeragamkan respons kepada pengguna agar tidak membuka enumerasi.
 
+**Tindakan keamanan akun:** Authentication memanggil `ValidateIdentities` untuk mengetahui tipe principal dan korporasi pengguna yang dituju sebelum memeriksa izin Bank Administrator (FR-LOGIN-008 PRD Autentikasi).
+
 **Event (asinkron, Kafka):** Authentication berlangganan `IdentitySuspended`, `IdentityDeactivated`, `IdentityReactivated`, dan `ContactVerified`; keempatnya juga berlaku untuk API client (`principal_type = API_CLIENT`). Suspensi dan penonaktifan memicu force logout serta pencabutan refresh token; perubahan kontak terverifikasi menjadi kanal OTP berikutnya. Cache status di Authentication (TTL 5 menit, R-003 PRD Autentikasi) diinvalidasi oleh event ini, sehingga penonaktifan tidak menunggu TTL habis.
 
 **Arah sebaliknya:** Identity berlangganan `LoginSucceeded` dari Authentication hanya untuk memperbarui login terakhir (dormansi). Identity tidak pernah memanggil Authentication secara sinkron.
@@ -563,7 +565,7 @@ Untuk realm bank, status efektif sama dengan status identitas. Hanya `ACTIVE` ya
 
 **FR-IDN-007: Kueri Identitas oleh Admin**
 - Admin korporasi dapat melihat daftar dan detail identitas di korporasinya sendiri, dengan filter tipe principal, status, dan pencarian nama/username.
-- Bank Administrator dapat melihat identitas realm bank dan identitas korporasi mana pun.
+- Bank Administrator yang memegang izin `identity.admin.read` dapat melihat identitas realm bank dan identitas korporasi mana pun, beserta API client dan permintaan perubahannya (§11.4).
 - Nomor identitas (NIK/paspor) ditampilkan tersamar secara default; menampilkan nilai lengkap memerlukan aksi eksplisit yang tercatat di audit (`SensitiveDataViewed`).
 
 ## 8.2 Maker-Signer
@@ -682,14 +684,16 @@ Email dan nomor ponsel masing-masing unik secara global di antara kontak berstat
 - Berlaku 30 menit sejak dikirim.
 - Maksimal 5 percobaan salah per kode; setelah itu kode batal dan pengguna harus meminta kode baru.
 - Pengiriman ulang: maksimal 5 kali per perubahan kontak, jeda minimal 60 detik.
-- Hanya dapat dimasukkan oleh pemilik identitas dalam sesi terautentikasi (`sub` token = identitas pemilik kontak).
+- Hanya dapat dimasukkan oleh pemilik identitas dalam sesi terautentikasi (`sub` token = identitas pemilik kontak), atau lewat Authentication selama penyiapan akun (FR-CONTACT-004).
 
 **FR-CONTACT-004: Kontak Pengguna Baru**
-- Email pengguna baru menjadi `VERIFIED` saat login pertamanya berhasil (dari event `LoginSucceeded`), karena kata sandi awal hanya dikirim ke email itu.
+- Email pengguna baru menjadi `VERIFIED` saat penyiapan akunnya selesai (dari event `LoginSucceeded`, yang baru dipancarkan setelah seluruh langkah selesai), karena kata sandi awal hanya dikirim ke email itu.
 - Ponsel pengguna baru diverifikasi pada login pertama, setelah ganti kata sandi wajib dan sebelum pendaftaran MFA, dengan kode yang sama seperti FR-CONTACT-003.
+- Selama penyiapan akun pengguna belum memiliki Access Token, sehingga tidak dapat memanggil `/me/contacts/*`. Authentication yang meminta dan memeriksa kode lewat RPC `SendPhoneVerification` dan `VerifyPhone` (§11.5), setelah kata sandi pengguna terbukti benar (FR-LOGIN-007 PRD Autentikasi).
+- Bila ponsel sudah `VERIFIED`, kedua RPC tetap mengirim dan memeriksa kode sebagai bukti kepemilikan; status kontak tidak berubah dan `ContactVerified` tidak dipancarkan lagi.
 
 **FR-CONTACT-005: Penyediaan Kontak ke Notification**
-`GetContactPoints(identity_id, purpose)` (gRPC, hanya Notification dan Authentication) mengembalikan kontak `VERIFIED`. Pengecualian: `purpose = INITIAL_CREDENTIAL` mengembalikan email `UNVERIFIED` untuk identitas yang belum pernah login. Identitas DEACTIVATED atau ANONYMIZED tidak mengembalikan kontak apa pun.
+`GetContactPoints(identity_id, purpose)` (gRPC, hanya Notification dan Authentication) mengembalikan kontak `VERIFIED`. Pengecualian: `purpose = INITIAL_CREDENTIAL` dan `PASSWORD_RESET` mengembalikan email `UNVERIFIED` untuk identitas yang belum pernah login, agar pengguna yang kata sandi awalnya kedaluwarsa tetap dapat menerima tautan reset. Identitas DEACTIVATED atau ANONYMIZED tidak mengembalikan kontak apa pun.
 
 ## 8.5 API Client
 
@@ -725,11 +729,13 @@ BANK_ADMINISTRATOR dibuat, diubah, disuspensi, dan dinonaktifkan lewat maker-sig
 - Bank Administrator dapat mengajukan permintaan apa pun atas identitas korporasi mana pun dengan `bank_assisted = true` dan `request_letter_ref` wajib (tanpa itu → `ERR-CR-010`).
 - Maker dan signer sama-sama Bank Administrator.
 - Boleh melanggar Minimum Admin Rule (FR-LIFE-005).
+- Bank Administrator hanya dapat menandatangani, menolak, atau membatalkan permintaan yang dibuat Bank Administrator. Permintaan yang dibuat admin korporasi hanya dapat dibacanya.
 - Permintaan bank-assisted terlihat oleh admin korporasi bersangkutan (read-only) dan memicu notifikasi ke seluruh admin aktif korporasi itu.
 
 **FR-BANK-004: Break-Glass Bootstrap**
 - Perintah administratif `identity-service bootstrap-bank-admins`, dijalankan di dalam container Identity (`docker compose exec`); tidak ada endpoint REST maupun gRPC untuk ini.
 - Hanya dapat berjalan bila realm bank memiliki kurang dari dua BANK_ADMINISTRATOR ACTIVE.
+- Admin yang terkunci karena gagal login tetap berstatus ACTIVE, sehingga prosedur ini tidak berlaku bagi mereka. Kuncinya dibuka lewat perintah darurat Authentication (FR-LOGIN-008 PRD Autentikasi).
 - Membuat tepat dua BANK_ADMINISTRATOR sekaligus; wajib mencantumkan nomor persetujuan tertulis dua pejabat (mis. CISO dan Head of Operations).
 - Memancarkan `BreakGlassBootstrapExecuted` dan alert ke tim keamanan.
 - Kedua identitas belum memiliki peran. Bootstrap dilanjutkan di Authority dengan perintah `bootstrap-bank-roles`, yang memberi satu orang peran maker dan satu orang lainnya peran signer (PRD Authority).
@@ -764,7 +770,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 | BR-IDN-007 | Setiap realm memiliki paling sedikit dua admin ACTIVE, termasuk sedikitnya satu maker dan satu signer (FR-LIFE-005), kecuali akibat bank-assisted, Fraud, dormansi, atau penutupan korporasi |
 | BR-IDN-008 | Reaktivasi dari suspensi `FRAUD` hanya oleh Bank Administrator |
 | BR-IDN-009 | Email dan ponsel unik secara global di antara identitas ACTIVE/SUSPENDED, tanpa pengecualian untuk orang yang sama; email bersama tidak diperbolehkan; kontak dilepas saat identitas dinonaktifkan |
-| BR-IDN-010 | Hanya kontak `VERIFIED` yang dipakai untuk OTP; kontak baru diverifikasi oleh pemiliknya dalam sesi terautentikasi |
+| BR-IDN-010 | Hanya kontak `VERIFIED` yang dipakai untuk OTP; kontak baru diverifikasi oleh pemiliknya dalam sesi terautentikasi atau selama penyiapan akun |
 | BR-IDN-011 | Kode verifikasi dan kata sandi awal tidak pernah dimuat di event Kafka |
 | BR-IDN-012 | Bank-assisted selalu tersedia dan selalu mensyaratkan nomor surat permintaan resmi korporasi |
 | BR-IDN-013 | Identitas korporasi menentukan korporasinya dari klaim token pemanggil, tidak pernah dari body request |
@@ -828,7 +834,7 @@ Permintaan penghapusan dari pengguna aktif diproses sebagai `DEACTIVATE_IDENTITY
 **Sebagai** pengguna baru, **saya ingin** menyiapkan akun saya pada login pertama, **agar** akun saya aman sejak awal.
 
 **Kriteria Penerimaan:**
-- Login dengan kata sandi awal dari email berhasil dan email menjadi terverifikasi
+- Login dengan kata sandi awal dari email membuka penyiapan akun; email menjadi terverifikasi setelah seluruh langkahnya selesai
 - Pengguna wajib mengganti kata sandi sebelum melanjutkan
 - Pengguna wajib memverifikasi nomor ponsel sebelum pendaftaran MFA
 - Kata sandi awal yang melewati masa berlakunya tidak dapat dipakai
@@ -950,12 +956,13 @@ Aturan transport, kontrak, dan port mengikuti §4 Konvensi Platform:
 | Kueri identitas, pengajuan/penandatanganan permintaan, verifikasi kontak | REST (§11) | Corporate Portal BFF dan Bank Administration Portal BFF via API Gateway internal; Mobile Approval via API Gateway publik (hanya kueri permintaan, tanda tangan, dan tolak) |
 | `ResolveIdentity`, `ResolveClient` | gRPC `InternalIdentityService` | Authentication |
 | `GetContactPoints` | gRPC `InternalIdentityService` | Notification, Authentication |
+| `SendPhoneVerification`, `VerifyPhone` | gRPC `InternalIdentityService` | Authentication |
 | `SuspendIdentity` | gRPC `InternalIdentityService` | Fraud/Risk |
 | `ValidateInitialAdmins`, `CreateInitialAdmins` | gRPC `InternalIdentityService` | Corporate |
-| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow |
+| `ValidateIdentities` | gRPC `InternalIdentityService` | Workflow, Authentication |
 | `CheckPermission`, `CheckAdminRemoval`, `ListCorporates`, `SendSecureMessage` | gRPC keluar | Identity sebagai klien |
 
-- Port REST hanya untuk Kong; port gRPC hanya untuk Authentication, Notification, Corporate, Workflow, dan Fraud/Risk. Pemanggil per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `GetContactPoints` hanya Notification dan Authentication; `SuspendIdentity` hanya Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya Corporate; `ValidateIdentities` hanya Workflow. Ini aturan desain (§5.2 Konvensi Platform); di Docker Compose tidak ada penegakan di jaringan, sehingga container mana pun di network internal secara teknis dapat memanggil RPC mana pun.
+- Port REST hanya untuk Kong; port gRPC hanya untuk Authentication, Notification, Corporate, Workflow, dan Fraud/Risk. Pemanggil per RPC: `ResolveIdentity`/`ResolveClient` hanya Authentication; `GetContactPoints` hanya Notification dan Authentication; `SendPhoneVerification`/`VerifyPhone` hanya Authentication; `SuspendIdentity` hanya Fraud/Risk; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya Corporate; `ValidateIdentities` hanya Workflow dan Authentication. Ini aturan desain (§5.2 Konvensi Platform); di Docker Compose tidak ada penegakan di jaringan, sehingga container mana pun di network internal secara teknis dapat memanggil RPC mana pun.
 - Identitas pemanggil REST berasal dari header `X-Authenticated-User` yang diteruskan API Gateway (§6 Konvensi Platform); Identity menolak request tanpa header yang sah.
 - Penanganan galat, paritas kode, dan observabilitas mengikuti §8 Konvensi Platform.
 
@@ -1070,6 +1077,19 @@ Profil pemanggil: nama, jabatan, tipe principal, korporasi, kontak beserta statu
 
 Hanya dapat dijangkau dari Bank Administration Portal BFF melalui API Gateway internal; token wajib ber-`aud` Bank Administration Portal.
 
+- **Izin:** seluruh endpoint `GET` memerlukan `identity.admin.read`; pengajuan dan pembatalan `identity.request.submit`; tanda tangan dan penolakan `identity.request.sign`. Tanpa izin → `ERR-CR-007`; Authority tidak tersedia → `ERR-CR-008`.
+- **Daftar** mengembalikan `items`, `page`, `page_size` (maks. 100), dan `total`.
+
+### GET /api/v1/identity/admin/users/{identity_id}
+Detail satu identitas di realm bank atau korporasi mana pun. Isinya sama dengan detail di §11.1, ditambah `realm`, `corporate_id` (kosong untuk realm bank), `version`, dan `open_request_id` (kosong bila tidak ada permintaan `PENDING`). Kontak dan nomor identitas tersamar. Tidak ditemukan → `ERR-IDN-001`.
+
+### POST /api/v1/identity/admin/users/{identity_id}/national-id/reveal
+Sama seperti §11.1 untuk identitas mana pun. Memerlukan izin `identity.pii.reveal`; tercatat sebagai `SensitiveDataViewed`.
+
+### GET /api/v1/identity/admin/corporates/{corporate_id}/api-clients
+### GET /api/v1/identity/admin/corporates/{corporate_id}/api-clients/{identity_id}
+Daftar dan detail API client satu korporasi, dengan isi yang sama seperti §11.1. API client milik korporasi lain → `ERR-IDN-001`.
+
 ### GET /api/v1/identity/admin/corporates/{corporate_id}/users
 ### GET /api/v1/identity/admin/corporates/{corporate_id}/change-requests
 Sama seperti §11.1 dan §11.2 untuk korporasi tertentu.
@@ -1077,13 +1097,42 @@ Sama seperti §11.1 dan §11.2 untuk korporasi tertentu.
 ### GET /api/v1/identity/admin/bank-users
 Daftar BANK_ADMINISTRATOR.
 
+### GET /api/v1/identity/admin/change-requests
+Daftar permintaan lintas korporasi dan realm bank, diurutkan dari `expires_at` terdekat. Query: `realm` (`BANK`, `CORPORATE`), `corporate_id`, `status`, `request_type`, `mine`, `signable`, `page`, `page_size`. `signable` hanya memuat permintaan `PENDING` yang dibuat Bank Administrator lain dan bukan tentang pemanggil.
+
+**Response 200 (`data`):**
+```json
+{
+  "items": [
+    {
+      "request_id": "b2f6c1d4-7e35-4a09-9c81-0d4e5f6a7b08",
+      "request_type": "CHANGE_CONTACT",
+      "realm": "CORPORATE",
+      "corporate_id": "0c7a4e18-9b3d-4a52-8c16-2f5d7e9a1b30",
+      "target_identity_id": "5b1e0c1a-0001-4c1e-9a10-000000000001",
+      "status": "PENDING",
+      "bank_assisted": "true",
+      "maker_identity_id": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+      "submitted_at": "2027-01-02T02:00:00Z",
+      "expires_at": "2027-01-09T02:00:00Z"
+    }
+  ],
+  "page": "1",
+  "page_size": "20",
+  "total": "1"
+}
+```
+
+### GET /api/v1/identity/admin/change-requests/{request_id}
+Sama seperti detail di §11.2, ditambah `realm`, `corporate_id`, `bank_assisted`, dan `request_letter_ref`. Selama permintaan `PENDING`, email dan ponsel yang diajukan ditampilkan lengkap agar signer dapat mencocokkannya dengan surat; setelah diputuskan, keduanya tersamar. Nomor identitas selalu tersamar. Tidak ditemukan → `ERR-CR-001`.
+
 ### POST /api/v1/identity/admin/change-requests
 Sama seperti §11.2, ditambah:
 - `corporate_id` wajib untuk target korporasi;
 - `bank_assisted` (`"true"`) dan `request_letter_ref` wajib untuk perubahan atas identitas korporasi.
 
 ### POST /api/v1/identity/admin/change-requests/{request_id}/sign | /reject | /cancel
-Sama seperti §11.2.
+Sama seperti §11.2, tetapi hanya untuk permintaan yang dibuat Bank Administrator. Permintaan yang dibuat admin korporasi → `ERR-CR-007`.
 
 ## 11.5 Kontrak gRPC Internal (`probopass.identity.v1.InternalIdentityService`)
 
@@ -1092,10 +1141,12 @@ Sama seperti §11.2.
 | `ResolveIdentity` | Authentication | `realm`, `company_code`, `username` | `identity_id`, `principal_type`, `corporate_id`, `effective_status`; atau galat `NOT_FOUND` |
 | `ResolveClient` | Authentication | `client_id` | `identity_id`, `corporate_id`, `effective_status`, `ip_allowlist`; atau `NOT_FOUND` |
 | `GetContactPoints` | Notification, Authentication | `identity_id`, `purpose` | daftar `contact_type`, `value`, `status` |
+| `SendPhoneVerification` | Authentication | `identity_id` | `masked_phone`; atau `ERR-CONTACT-003` dengan `retry_after` |
+| `VerifyPhone` | Authentication | `identity_id`, `code` | `status` (`VERIFIED`); atau `ERR-CONTACT-001`, `ERR-CONTACT-002`, `ERR-CONTACT-004` |
 | `SuspendIdentity` | Fraud/Risk | `identity_id`, `case_ref`, `note` | `identity_id`, `status`, `status_reason` |
 | `ValidateInitialAdmins` | Corporate | `company_code`, `admins[]` (`ref`, username, profil, email, ponsel) | `violations[]` (`ref`, `field`, `reason`) |
 | `CreateInitialAdmins` | Corporate | `onboarding_id`, `corporate_id`, `admins[]`, `reference_document`, `maker_identity_id`, `signer_identity_id` | `ref` → `identity_id`; atau `violations[]`, `CORPORATE_NOT_PROJECTED` (dapat dicoba ulang), `ERR-IDN-007`, `ERR-IDN-008` |
-| `ValidateIdentities` | Workflow | `identity_ids[]` | per identitas: `principal_type`, `corporate_id`, `effective_status`; atau `NOT_FOUND` |
+| `ValidateIdentities` | Workflow, Authentication | `identity_ids[]` | per identitas: `principal_type`, `corporate_id`, `effective_status`; atau `NOT_FOUND` |
 
 ---
 
@@ -1269,6 +1320,7 @@ CREATE TABLE change_requests (
 CREATE UNIQUE INDEX uq_change_requests_pending_lock ON change_requests(lock_key) WHERE status = 'PENDING';
 CREATE INDEX idx_change_requests_corp_status ON change_requests(corporate_id, status, submitted_at DESC);
 CREATE INDEX idx_change_requests_expiry ON change_requests(expires_at) WHERE status = 'PENDING';
+CREATE INDEX idx_change_requests_status_expiry ON change_requests(status, expires_at, id);   -- daftar lintas korporasi (§11.4)
 ```
 
 ### corporate_onboardings
@@ -1701,15 +1753,19 @@ sequenceDiagram
     U->>AS: Login dengan kata sandi awal
     AS->>ID: ResolveIdentity
     ID-->>AS: ACTIVE
-    AS-->>U: Wajib ganti kata sandi
+    AS-->>U: SETUP_REQUIRED, setup_token
+    U->>AS: Ganti kata sandi
+    U->>AS: Minta kode verifikasi ponsel
+    AS->>ID: SendPhoneVerification
+    ID->>NF: SendSecureMessage (kode ke ponsel)
+    U->>AS: Kode verifikasi ponsel
+    AS->>ID: VerifyPhone
+    ID->>KB: ContactVerified
+    ID-->>AS: VERIFIED
+    U->>AS: Pendaftaran MFA (TOTP/SMS ke ponsel terverifikasi)
+    U->>AS: Selesaikan penyiapan
     AS->>KB: LoginSucceeded
     KB->>ID: Login pertama → email VERIFIED, last_login_at diisi
-    U->>AS: Ganti kata sandi
-    U->>ID: Minta verifikasi ponsel (contacts/resend)
-    ID->>NF: SendSecureMessage (kode ke ponsel)
-    U->>ID: contacts/verify (kode)
-    ID->>KB: ContactVerified
-    U->>AS: Pendaftaran MFA (TOTP/SMS ke ponsel terverifikasi)
 ```
 
 ## 15.6 Penonaktifan dan Force Logout
@@ -1835,8 +1891,8 @@ sequenceDiagram
 ## 16.3 Autentikasi Pemanggil dan Otorisasi
 
 - **REST:** hanya dari API Gateway publik/internal (§5 Konvensi Platform). Identitas pemanggil dari header `X-Authenticated-User` (§6 Konvensi Platform): `identity_id`, `corporate_id`, `aud`, `aal`. Endpoint `/api/v1/identity/admin/*` hanya menerima token ber-`aud` Bank Administration Portal dan `principal_type` BANK_ADMINISTRATOR (diperiksa ulang lewat basis data Identity, bukan hanya dari token).
-- **gRPC:** pemanggil per RPC (§10.5), sebagai aturan desain tanpa penegakan di jaringan. `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya dari Corporate; `ValidateIdentities` hanya dari Workflow.
-- **Otorisasi aksi:** `CheckPermission` ke Authority untuk ajukan, tanda tangan, tolak, dan tampilkan nomor identitas. Fail secure bila Authority tidak tersedia.
+- **gRPC:** pemanggil per RPC (§10.5), sebagai aturan desain tanpa penegakan di jaringan. `SuspendIdentity` hanya dari Fraud/Risk; `ResolveIdentity`/`ResolveClient` hanya dari Authentication; `GetContactPoints` hanya dari Notification dan Authentication; `SendPhoneVerification`/`VerifyPhone` hanya dari Authentication; `ValidateInitialAdmins`/`CreateInitialAdmins` hanya dari Corporate; `ValidateIdentities` hanya dari Workflow dan Authentication.
+- **Otorisasi aksi:** `CheckPermission` ke Authority untuk ajukan, tanda tangan, tolak, tampilkan nomor identitas, dan seluruh pembacaan di `/admin/*` (`identity.admin.read`). Fail secure bila Authority tidak tersedia.
 - **Status pemanggil:** pemanggil yang identitasnya tidak lagi ACTIVE ditolak walau tokennya masih berlaku, karena Identity memeriksa status pemanggil di basis datanya sendiri pada setiap aksi tulis.
 
 ## 16.4 Pelindungan Data Pribadi
@@ -1844,7 +1900,7 @@ sequenceDiagram
 | Data | Klasifikasi | Penyimpanan | Tampilan |
 |---|---|---|---|
 | Nomor identitas (NIK/paspor) | Data pribadi spesifik/sensitif | Terenkripsi (Vault Transit) | Tersamar; nilai lengkap hanya lewat aksi `reveal` yang diaudit |
-| Email, nomor ponsel | Data pribadi | Terenkripsi + HMAC blind index | Tersamar sebagian di daftar; lengkap di detail untuk admin korporasi yang sama |
+| Email, nomor ponsel | Data pribadi | Terenkripsi + HMAC blind index | Tersamar sebagian di daftar; lengkap di detail untuk admin korporasi yang sama. Untuk Bank Administrator: tersamar di detail identitas, lengkap hanya di detail permintaan yang masih `PENDING` |
 | Nama lengkap, jabatan | Data pribadi | Terenkripsi | Ditampilkan kepada admin korporasi yang sama dan Bank Administrator |
 | Username, `identity_id`, status | Data operasional | Polos | Ditampilkan |
 
@@ -2094,6 +2150,8 @@ Dukungan resolusi berbasis email untuk F-006 PRD Autentikasi; keunikan email glo
 |---|---|---|---|
 | 0.1.0 | 2026-12-21 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Admin awal dibuat lewat `CreateInitialAdmins` dari Corporate, menggantikan `ONBOARD_CORPORATE`; lisensi API client dihapus; maker/signer terakhir dilindungi lewat `CheckAdminRemoval`; menambah `ValidateIdentities`; nama Authorization menjadi Authority |
+| 0.3.0 | 2027-01-02 | Platform Architecture Team | Endpoint admin bank untuk detail identitas, API client, serta daftar dan detail permintaan lintas korporasi; izin `identity.admin.read`; RPC `SendPhoneVerification` dan `VerifyPhone` untuk penyiapan akun; `LoginSucceeded` dipancarkan di akhir login pertama; tautan reset boleh dikirim ke email pengguna yang belum pernah login |
+| 0.4.0 | 2027-01-02 | Platform Architecture Team | Authentication menjadi pemanggil `ValidateIdentities` untuk tindakan keamanan akun; menjelaskan bahwa break-glass tidak berlaku bagi admin yang terkunci |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Compliance (Pelindungan Data Pribadi), Corporate Banking Operations, QA Lead
 

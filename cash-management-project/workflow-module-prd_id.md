@@ -1,11 +1,11 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Workflow — Platform Cash Management (Corporate Banking)
 
-**Versi Dokumen:** 0.2.0
+**Versi Dokumen:** 0.3.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-26
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity)
+**Tanggal:** 2027-01-02
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `authentication-module-prd_id.md` (PRD Modul Autentikasi), `identity-module-prd_id.md` (PRD Modul Identity), `bank-administration-portal-prd_id.md` (PRD Bank Administration Portal)
 
 ---
 
@@ -1286,7 +1286,7 @@ Hanya menerima token ber-`aud` Bank Administration Portal.
 | `GET /api/v1/workflow/admin/definitions` | Daftar definition, termasuk yang tidak aktif | `workflow.definition.read` | — |
 | `GET /api/v1/workflow/admin/definitions/{definition_id}/versions` | Versi definition | `workflow.definition.read` | `ERR-WFL-003` |
 | `POST /api/v1/workflow/admin/definition-changes` | Mengajukan pembuatan, perubahan, atau penonaktifan | `workflow.definition.submit` | `ERR-WFL-003`, `ERR-WFL-007`, `ERR-WFA-010` |
-| `GET /api/v1/workflow/admin/approvals` dan `/{approval_id}` | Daftar dan detail pengajuan definition | `workflow.definition.read` | `ERR-WFA-001` |
+| `GET /api/v1/workflow/admin/approvals` dan `/{approval_id}` | Daftar dan detail pengajuan definition. Query daftar: `status`, `mine`, `actionable`, `page`, `page_size` (maks. 100) | `workflow.definition.read` | `ERR-WFA-001` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/approve` | Menyetujui; body sama dengan §11.4 | `workflow.definition.approve` | `ERR-WFA-001..006`, `ERR-WFA-009` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/reject` | Menolak dengan alasan | `workflow.definition.approve` | `ERR-WFA-001..003`, `ERR-WFA-005`, `ERR-WFA-009` |
 | `POST /api/v1/workflow/admin/approvals/{approval_id}/cancel` | Membatalkan oleh pengaju | `workflow.definition.submit` | `ERR-WFA-001`, `ERR-WFA-003` |
@@ -1312,6 +1312,66 @@ Hanya menerima token ber-`aud` Bank Administration Portal.
 }
 ```
 **Response 200:** `data` berisi `approval_id`, `status` (`PENDING`), `content_digest`, dan `expires_at`.
+
+### GET /api/v1/workflow/admin/approvals
+Hanya memuat pengajuan definition (`subject_type` `DEFINITION`). Pengajuan konfigurasi milik korporasi tidak pernah muncul di sini.
+
+| Query | Arti |
+|---|---|
+| `status` | Salah satu status pengajuan |
+| `mine` | `"true"`: diajukan oleh pemanggil |
+| `actionable` | `"true"`: `PENDING`, belum kedaluwarsa, bukan diajukan pemanggil, dan pemanggil memegang `workflow.definition.approve` |
+
+- Tanpa izin `workflow.definition.approve`, `actionable=true` menghasilkan daftar kosong, bukan galat.
+- Urutan: `expires_at` terdekat bila `actionable=true`; selain itu `submitted_at` terbaru.
+
+**Response 200 (`data`):**
+```json
+{
+  "items": [
+    {
+      "approval_id": "d5f3b8c1-63e2-4a1d-9b88-4a2e3f0c7b31",
+      "action": "ACTIVATE_VERSION",
+      "definition_id": "8e1a7b63-7a1f-4c1c-8b64-2d3a8a7a2b21",
+      "transaction_type": "DOMESTIC_TRANSFER",
+      "status": "PENDING",
+      "reason": "Menambah batas aturan",
+      "submitted_by": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+      "submitted_at": "2027-01-02T03:00:00Z",
+      "expires_at": "2027-01-09T03:00:00Z"
+    }
+  ],
+  "page": "1",
+  "page_size": "20",
+  "total": "1"
+}
+```
+
+### GET /api/v1/workflow/admin/approvals/{approval_id}
+Berisi perbedaan terhadap versi aktif. `base_version_id` kosong untuk definition baru.
+
+**Response 200 (`data`):**
+```json
+{
+  "approval_id": "d5f3b8c1-63e2-4a1d-9b88-4a2e3f0c7b31",
+  "subject_type": "DEFINITION",
+  "action": "ACTIVATE_VERSION",
+  "definition_id": "8e1a7b63-7a1f-4c1c-8b64-2d3a8a7a2b21",
+  "version_id": "a7c9d2e3-8b75-4c20-9e3f-0d4b6f8c2a15",
+  "base_version_id": "b2d0c8ef-4c63-4b8f-9a66-1d8a1a7f3c12",
+  "transaction_type": "DOMESTIC_TRANSFER",
+  "status": "PENDING",
+  "reason": "Menambah batas aturan",
+  "submitted_by": "5b1e0c1a-0021-4c1e-9a10-000000000021",
+  "submitted_at": "2027-01-02T03:00:00Z",
+  "expires_at": "2027-01-09T03:00:00Z",
+  "content_digest": "sha256:7c1d4e9a2b5f8036c9e2d5a8b1f4e7c0a3d6b9e2f5c8a1d4b7e0c3f6a9d2b5e8",
+  "changes": [
+    { "path": "max_rules", "change": "MODIFIED", "before": "10", "after": "20" }
+  ],
+  "warnings": []
+}
+```
 
 ## 11.6 Kontrak gRPC Internal (`probopass.workflow.v1.InternalWorkflowService`)
 
@@ -2309,6 +2369,7 @@ Fase 1 sudah mencakup persetujuan berbasis nominal, tahap Checker dan Signer yan
 |---|---|---|---|
 | 0.1.0 | 2026-12-25 | Platform Architecture Team | Draf awal |
 | 0.2.0 | 2026-12-26 | Platform Architecture Team | Menutup OQ-05; merujuk `CheckPermissions` dan `ValidateIdentities`; menyesuaikan §16.4 dengan pemisahan peran di Authority |
+| 0.3.0 | 2027-01-02 | Platform Architecture Team | Menuliskan query, urutan, dan isi respons `GET /admin/approvals` untuk pengajuan definition |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Corporate Banking Operations, Compliance, QA Lead
 

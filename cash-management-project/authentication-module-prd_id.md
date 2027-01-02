@@ -1,11 +1,11 @@
 # Dokumen Kebutuhan Produk (Product Requirements Document)
 ## Modul Autentikasi — Platform Corporate Banking
 
-**Versi Dokumen:** 1.1.0
+**Versi Dokumen:** 1.4.0
 **Klasifikasi:** Internal — Rahasia
 **Status:** Draf untuk Peninjauan
-**Tanggal:** 2026-12-26
-**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity)
+**Tanggal:** 2027-01-02
+**Dokumen Terkait:** `platform-conventions_id.md` (Konvensi Platform Backend), `identity-module-prd_id.md` (PRD Modul Identity), `bank-administration-portal-prd_id.md` (PRD Bank Administration Portal)
 
 ---
 
@@ -351,6 +351,10 @@ Keputusan arsitektural terpenting adalah pemisahan antara **Authentication** dan
 - Identity Context adalah pemilik pemetaan korporasi→pengguna dan penegak keunikan `username` di dalam satu `company_code`; Authentication tidak pernah menyimpan maupun memvalidasi sendiri pemetaan tersebut.
 - Port mengembalikan `NOT_FOUND` yang sama baik korporasinya tidak ada, korporasinya sudah ditutup, penggunanya tidak ada, maupun identitasnya sudah dianonimisasi — pemanggil tidak boleh dapat membedakannya.
 
+**Penyiapan akun:** selama FR-LOGIN-007, Authentication memanggil RPC Identity `SendPhoneVerification` dan `VerifyPhone` untuk membuktikan kepemilikan ponsel. Identity tetap pemilik nomor, kode, dan status verifikasinya.
+
+**Tindakan keamanan akun:** sebelum menjalankan FR-LOGIN-008, Authentication memanggil `ValidateIdentities` untuk mendapatkan `principal_type` dan `corporate_id` pengguna yang dituju.
+
 **Event:** Authentication berlangganan event siklus hidup identitas dan menindaklanjutinya (FR-SESSION-007, FR-PWD-008, FR-TOKEN-008). Sebaliknya, Identity mengonsumsi `LoginSucceeded` untuk dormansi dan untuk menandai email pengguna baru sebagai terverifikasi.
 
 ### Authentication → Notification Context
@@ -367,7 +371,7 @@ Kegagalan Notification tidak menyebabkan autentikasi gagal. `SendSecureMessage` 
 **Relasi:** Corporate berada di Upstream. Authentication melakukan kueri ke Corporate untuk kebijakan MFA tingkat korporasi pada saat login lewat `GetMfaPolicy(corporate_id)` (gRPC). Kebijakan di-cache (TTL pendek). Jika Corporate tidak tersedia, kebijakan paling ketat diterapkan (fail secure).
 
 ### Authentication ↔ Authority Context
-**Relasi:** Authority berada di Upstream. Authentication memanggil `GetRoles` setiap kali Access Token diterbitkan atau diperbarui, dan `CheckPermission` sebelum menerbitkan `client_secret`. Bila `GetRoles` gagal, token diterbitkan dengan `roles` kosong, sehingga login tetap berjalan. Bila `CheckPermission` gagal, penerbitan secret ditolak.
+**Relasi:** Authority berada di Upstream. Authentication memanggil `GetRoles` setiap kali Access Token diterbitkan atau diperbarui, dan `CheckPermission` sebelum menerbitkan `client_secret` serta sebelum tindakan keamanan akun (FR-LOGIN-008). Bila `GetRoles` gagal, token diterbitkan dengan `roles` kosong, sehingga login tetap berjalan. Bila `CheckPermission` gagal, penerbitan secret dan tindakan keamanan akun ditolak.
 
 ### Authentication ↔ Product License Context
 **Relasi:** Product License berada di Upstream. Faktor premium adalah security key (FIDO2). Lisensinya diperiksa lewat `CheckEntitlement(corporate_id, "authentication.premium_factor")` hanya saat pendaftaran faktor, tidak saat login atau verifikasi MFA, sehingga login tidak bergantung pada Product License. Faktor lain tidak memerlukan lisensi. Bank Administrator tidak diperiksa karena tidak terikat korporasi.
@@ -515,6 +519,46 @@ Setiap percobaan login (berhasil maupun gagal) harus dipersistensi sebagai catat
 **FR-LOGIN-006: Kebijakan Sesi Simultan**
 Kebijakan yang dapat dikonfigurasi: Izinkan semua sesi bersamaan; Batasi N (yang terlama dibatalkan); Sesi tunggal (sesi sebelumnya dicabut saat login baru).
 
+**FR-LOGIN-007: Penyiapan Akun sebelum Token Terbit**
+Berlaku untuk ketiga endpoint login. Bila kredensial benar tetapi akun belum siap dipakai, sistem tidak menerbitkan token. Respons berisi `authentication_result` `SETUP_REQUIRED`, `setup_token`, dan `pending_steps` yang harus diselesaikan berurutan:
+
+| Langkah | Diperlukan bila |
+|---|---|
+| `CHANGE_PASSWORD` | `force_password_change` aktif (kata sandi awal atau reset oleh admin), atau kata sandi kedaluwarsa (FR-PWD-003) |
+| `VERIFY_PHONE` | Ponsel belum `VERIFIED` di Identity, atau `ENROLL_MFA` diperlukan |
+| `ENROLL_MFA` | MFA wajib (BR-003 atau kebijakan korporasi) dan belum ada faktor aktif |
+
+- **Punya faktor aktif dan MFA wajib:** MFA diverifikasi lebih dulu. `SETUP_REQUIRED` baru dikembalikan oleh `/auth/mfa/verify`, sehingga kata sandi saja tidak cukup untuk menggantinya.
+- **Belum punya faktor:** `VERIFY_PHONE` selalu mendahului `ENROLL_MFA`, walaupun ponsel sudah terverifikasi. Dengan begitu orang yang hanya mengetahui kata sandi tidak dapat mendaftarkan faktor miliknya.
+- **`setup_token`:** opak, acak kriptografis, berlaku 30 menit, dan hanya dapat dipakai pada `/auth/setup/*`. State-nya disimpan di Redis bersama identitas client yang memulai login; request dari client lain ditolak. Token ini bukan Access Token dan tidak diterima Kong di endpoint lain.
+- **Urutan:** langkah di luar urutan ditolak (`ERR-SETUP-002`).
+- **Berhenti di tengah jalan:** hasil langkah yang sudah selesai tetap berlaku. Login berikutnya menghitung ulang `pending_steps` dari keadaan akun.
+- **Selesai:** status identitas diperiksa ulang ke Identity. Bila masih `ACTIVE`, `setup_token` dihapus, lalu sesi dan token diterbitkan seperti login biasa. `LoginSucceeded` baru dipancarkan pada saat ini. AAL sesi adalah `AAL2` bila MFA diverifikasi atau didaftarkan dalam alur ini, selain itu `AAL1`.
+- **Mobile Approval:** penyiapan akun mendahului onboarding app lock (FR-SESSION-006).
+
+**FR-LOGIN-008: Tindakan Keamanan Akun oleh Bank Administrator**
+Bank Administrator dapat melihat status keamanan akun pengguna lain dan menjalankan tiga tindakan (§11.8):
+
+| Tindakan | Akibat | Izin |
+|---|---|---|
+| Logout paksa | Seluruh sesi dan Refresh Token dicabut dengan alasan `ADMIN_FORCE_LOGOUT` (FR-SESSION-003) | `auth.session.revoke` |
+| Paksa ganti kata sandi | FR-PWD-007 | `auth.password.force_change` |
+| Buka kunci | `lockout_status` menjadi `UNLOCKED` dan `failed_attempt_count` menjadi `0` (FR-LOGIN-004) | `auth.account.unlock` |
+
+- **Langsung berlaku:** tidak ada pengajuan maker-signer. Dua tindakan pertama hanya mempersempit akses; buka kunci tidak memberi akses tanpa kata sandi pengguna, serta MFA bila diwajibkan.
+- **Syarat:** token ber-`aud` Bank Administration Portal dengan AAL2, `reason` 1–500 karakter, dan izin yang diperiksa langsung lewat `CheckPermission` tanpa cache untuk korporasi pengguna yang dituju. Bila Identity atau Authority tidak tersedia, tindakan ditolak.
+- **Target:** tidak boleh akun sendiri dan tidak berlaku untuk API client. Pada tahap ini admin korporasi tidak memiliki tindakan ini; mereka meminta bantuan bank.
+- **Pengulangan:** logout paksa tanpa sesi aktif dan paksa ganti kata sandi yang sudah berlaku mengembalikan sukses tanpa efek baru.
+- **Batas buka kunci:** berlaku untuk Temporary dan Permanent Lockout, paling banyak 3 kali per akun dalam 24 jam. `lockout_history_count` tidak berubah, sehingga penguncian berikutnya dapat langsung permanen lagi.
+- **Tidak ikut berubah:** buka kunci tidak mengubah kata sandi, faktor MFA, maupun status suspensi di Identity.
+- **Jejak:** pelaku, target, dan `reason` dicatat lewat event, dan pengguna diberi tahu.
+
+**Jalur darurat.** Bila tidak ada Bank Administrator yang dapat membuka kunci rekannya, tim teknis menjalankan `auth-service unlock-bank-admin` di dalam container Authentication; tidak ada endpoint REST maupun gRPC untuk ini.
+- Hanya berlaku untuk BANK_ADMINISTRATOR yang sedang terkunci, satu akun per perintah.
+- Wajib mencantumkan nomor persetujuan tertulis dua pejabat (mis. CISO dan Head of Operations).
+- Memancarkan `AccountUnlocked` dengan `unlock_source` `EMERGENCY` dan alert ke tim keamanan. Batas 3 kali per 24 jam tidak berlaku.
+- Prosedur lengkapnya ditulis di runbook operasional, seperti break-glass di PRD Identity (FR-BANK-004).
+
 ## 8.2 Autentikasi Multi-Faktor
 
 **FR-MFA-001: Tipe Faktor MFA**
@@ -570,7 +614,7 @@ Kebijakan yang dapat dikonfigurasi: Izinkan semua sesi bersamaan; Batasi N (yang
 Status: `PENDING` → `ACTIVE` → `DISABLED` atau `REVOKED`
 
 **FR-MFA-009: Penegakan Kebijakan MFA**
-Kebijakan tingkat korporasi dapat mewajibkan MFA. Jika wajib dan pengguna belum memiliki faktor aktif, mereka harus mendaftar sebelum menyelesaikan login.
+Kebijakan tingkat korporasi dapat mewajibkan MFA. Jika wajib dan pengguna belum memiliki faktor aktif, mereka harus mendaftar sebelum menyelesaikan login, lewat langkah `ENROLL_MFA` (FR-LOGIN-007).
 
 ## 8.3 Manajemen Sesi
 
@@ -597,7 +641,7 @@ Sesi Mobile Approval yang panjang hanya aman karena aplikasi dikunci dengan PIN/
 Dapat dicabut seketika melalui: logout yang diprakarsai pengguna, force logout oleh admin, atau peristiwa keamanan. Pencabutan langsung membatalkan seluruh Refresh Token terkait.
 
 **FR-SESSION-004: Kueri Sesi**
-Pengguna terautentikasi dapat melihat daftar sesi aktif miliknya. Administrator dapat melihat dan mencabut sesi untuk identitas mana pun.
+Pengguna terautentikasi dapat melihat daftar sesi aktif miliknya. Bank Administrator dapat melihat jumlah sesi aktif dan mencabut seluruh sesi identitas mana pun (FR-LOGIN-008).
 
 **FR-SESSION-005: Pembaruan Aktivitas Sesi**
 Pada setiap keberhasilan refresh access token, perbarui `last_activity_at` untuk mereset penghitung idle timeout.
@@ -672,14 +716,22 @@ Default: 90 hari (bank admin), 180 hari (pengguna korporasi). Peringatan pada 14
 **FR-PWD-004: Lupa Kata Sandi**
 1. Pengguna mengirimkan `company_code` dan `username`; sistem selalu mengembalikan respons yang sama, termasuk ketika korporasi tidak dikenal (mencegah enumerasi korporasi maupun pengguna)
 2. Jika identitas ada: bangkitkan token reset sekali pakai berumur pendek (TTL 60 menit)
-3. Mengirim tautan reset lewat `SendSecureMessage` (gRPC) ke Notification (§6.2), lalu memancarkan `PasswordResetRequested` tanpa token untuk audit. Pengiriman dijalankan di latar setelah respons dikembalikan, agar profil waktu respons identik baik identitas ditemukan maupun tidak
+3. Mengirim tautan reset lewat `SendSecureMessage` (gRPC) ke Notification dengan `purpose = PASSWORD_RESET` (§6.2), lalu memancarkan `PasswordResetRequested` tanpa token untuk audit. Pengiriman dijalankan di latar setelah respons dikembalikan, agar profil waktu respons identik baik identitas ditemukan maupun tidak
+
+- **Realm bank:** Bank Administrator memakai `/auth/admin/password/forgot` dengan `username` saja, dan identitasnya dicari dengan `realm = BANK`. `/auth/password/forgot` hanya untuk realm korporasi, sehingga jalur publik tidak dapat memicu email ke Bank Administrator.
+- **Alamat tautan:** disusun dari konfigurasi per realm (Corporate Portal atau Bank Administration Portal), tidak pernah dari header atau body request. Bentuknya `https://<portal>/password/reset#token=<token>`. Bagian setelah `#` tidak dikirim peramban ke server, sehingga token tidak masuk log akses.
 
 **FR-PWD-005: Reset Kata Sandi (melalui Reset Token)**
-1. Memvalidasi token (ada, belum kedaluwarsa, belum dipakai)
+1. Memvalidasi token (ada, belum kedaluwarsa, belum dipakai, dan realm-nya cocok dengan pemanggil)
 2. Memvalidasi kata sandi baru terhadap kebijakan dan riwayat
-3. Memperbarui hash kata sandi; menandai token sebagai terpakai
+3. Memperbarui hash kata sandi; menandai token sebagai terpakai; mengisi ulang `password_expires_at` menurut FR-PWD-003; menghapus `force_password_change` dan `force_password_change_by`
 4. Mencabut seluruh sesi aktif
 5. Memancarkan `PasswordResetCompleted`
+
+- **Realm token:** token realm bank hanya diterima dari `bank-admin-bff`; token realm korporasi hanya dari `corporate-portal-bff` atau request anonim. Bila tidak cocok, hasilnya `ERR-PWD-011`, token tidak ditandai terpakai, dan kejadiannya dicatat di log keamanan.
+- **Setelah reset:** tidak ada sesi atau token yang diterbitkan. Pengguna login seperti biasa dan tetap melewati MFA atau penyiapan akun (FR-LOGIN-007).
+- **Akun terkunci:** reset tidak membuka kunci akun (FR-LOGIN-004).
+- **Token kedaluwarsa tanpa dipakai:** kata sandi dan masa berlakunya tidak berubah.
 
 **FR-PWD-006: Ubah Kata Sandi (Terautentikasi)**
 1. Memverifikasi kata sandi saat ini
@@ -689,8 +741,8 @@ Default: 90 hari (bank admin), 180 hari (pengguna korporasi). Peringatan pada 14
 5. Memancarkan `PasswordChanged`
 
 **FR-PWD-007: Reset Kata Sandi yang Diprakarsai Admin**
-Administrator dapat memaksa reset kata sandi untuk identitas mana pun. Pengguna harus menetapkan kata sandi baru pada login berikutnya.
-- Menetapkan `force_password_change = TRUE`; kata sandi saat ini tetap dapat dipakai untuk login (US-007)
+Bank Administrator dapat memaksa reset kata sandi untuk identitas mana pun kecuali dirinya sendiri, lewat `POST /auth/admin/users/{identity_id}/force-password-change` (FR-LOGIN-008). Pengguna harus menetapkan kata sandi baru pada login berikutnya.
+- Menetapkan `force_password_change = TRUE`; kata sandi saat ini tetap dapat dipakai untuk login (US-007); login berikutnya mengembalikan `SETUP_REQUIRED` dengan langkah `CHANGE_PASSWORD` (FR-LOGIN-007)
 - Memancarkan `AdminInitiatedPasswordReset` (sekali; tindakan berulang saat flag sudah aktif tidak memancarkan event baru)
 - Menyimpan identity admin pemicu di `force_password_change_by`
 - Perubahan kata sandi berikutnya memancarkan `PasswordChanged` dengan `change_type = FORCED`, `force_reason = ADMIN_RESET`, dan `forced_by` = admin pemicu; setelah itu `force_password_change` dan `force_password_change_by` dikosongkan
@@ -704,9 +756,9 @@ Dipicu event `identity.IdentityCreated` (PRD Identity §13.3) untuk principal ma
 5. Memancarkan `InitialCredentialIssued` (tanpa kata sandi).
 
 Aturan login dengan kata sandi awal:
-- Login pertama mewajibkan ganti kata sandi sebelum token penuh diterbitkan (alur yang sama dengan FR-PWD-007). `PasswordChanged` dipancarkan dengan `change_type = FORCED` dan `force_reason = INITIAL`.
+- Login pertama mewajibkan ganti kata sandi sebelum token penuh diterbitkan (langkah `CHANGE_PASSWORD`, FR-LOGIN-007). `PasswordChanged` dipancarkan dengan `change_type = FORCED` dan `force_reason = INITIAL`.
 - Kata sandi awal yang melewati 72 jam tidak dapat dipakai untuk login. Pengguna memakai Lupa Kata Sandi (FR-PWD-004) yang mengirim tautan reset ke email yang sama.
-- Setelah ganti kata sandi, pengguna memverifikasi nomor ponselnya di Identity (PRD Identity FR-CONTACT-004) sebelum pendaftaran MFA. Pendaftaran SMS OTP hanya memakai nomor ponsel berstatus VERIFIED dari Identity.
+- Setelah ganti kata sandi, pengguna memverifikasi nomor ponselnya lewat langkah `VERIFY_PHONE` (FR-LOGIN-007; PRD Identity FR-CONTACT-004) sebelum pendaftaran MFA. Pendaftaran SMS OTP hanya memakai nomor ponsel berstatus VERIFIED dari Identity.
 
 ## 8.6 Manajemen Token
 
@@ -781,7 +833,7 @@ MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat ke
 - Kata sandi benar + kebijakan MFA aktif → sistem menerbitkan MFA challenge token (bukan access token penuh)
 - Kode TOTP valid → Access Token penuh dengan AAL2
 - Sesi MFA kedaluwarsa (jendela 10 menit) → tantangan MFA ditolak; pengguna harus mengulang login
-- Tidak ada faktor MFA aktif + MFA wajib → pengguna diarahkan ke pendaftaran
+- Tidak ada faktor MFA aktif + MFA wajib → pengguna diarahkan ke pendaftaran lewat penyiapan akun (FR-LOGIN-007)
 
 ## US-003: Pemulihan dari Penguncian Akun
 **Sebagai** pengguna yang terkunci sementara, **saya ingin** dibuka kuncinya secara otomatis setelah periode penguncian, **agar** saya dapat melanjutkan akses tanpa campur tangan administrator.
@@ -819,6 +871,9 @@ MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat ke
 - Tautan reset bersifat sekali pakai dan berlaku selama 60 menit
 - Kata sandi baru harus memenuhi kebijakan kata sandi
 - Seluruh sesi lain dibatalkan setelah reset
+- Bank Administrator cukup mengisi username dan menerima tautan ke Bank Administration Portal
+- Setelah reset, login berikutnya tidak meminta ganti kata sandi lagi
+- Tautan reset yang kedaluwarsa tanpa dipakai tidak mengubah kata sandi yang berlaku
 
 ## US-007: Pemaksaan Ubah Kata Sandi oleh Admin
 **Sebagai** Bank Administrator, **saya ingin** memaksa pengguna mengubah kata sandinya pada login berikutnya.
@@ -856,6 +911,27 @@ MFA selalu wajib untuk Bank Administrator dan tidak dapat dinonaktifkan lewat ke
 - Bila pengguna keluar sebelum PIN selesai dibuat, sesi tidak disimpan dan pengguna harus login penuh saat membuka aplikasi berikutnya
 - Setelah onboarding, membuka aplikasi hanya meminta biometrik/PIN selama sesi masih berlaku (maks. 7 hari, atau 24 jam tanpa membuka aplikasi)
 - 5 kali PIN salah berturut-turut menghapus sesi lokal dan mewajibkan login penuh
+
+## US-011: Penyiapan Akun pada Login Pertama
+**Sebagai** pengguna baru, **saya ingin** menyelesaikan kata sandi, verifikasi ponsel, dan MFA dalam satu alur, **agar** akun saya langsung aman dan siap dipakai.
+
+**Kriteria Penerimaan:**
+- Login dengan kata sandi awal → `SETUP_REQUIRED` dan tidak ada Access Token maupun Refresh Token
+- Langkah yang dikirim di luar urutan ditolak dengan `ERR-SETUP-002` beserta langkah yang tersisa
+- Setelah semua langkah selesai, sesi terbit tanpa login ulang; sesi yang mendaftarkan MFA memiliki AAL2
+- Berhenti setelah ganti kata sandi, lalu login lagi dengan kata sandi baru → alur berlanjut dari verifikasi ponsel
+- `setup_token` yang melewati 30 menit, sudah selesai, atau dikirim client lain → `ERR-SETUP-001`
+
+## US-012: Membuka Kunci Akun Pengguna
+**Sebagai** Bank Administrator, **saya ingin** membuka akun pengguna yang terkunci, **agar** pengguna dapat bekerja kembali.
+
+**Kriteria Penerimaan:**
+- Akun yang terkunci permanen dapat login lagi setelah dibuka, dengan kata sandi yang sama
+- Membuka kunci akun sendiri ditolak dengan `ERR-ADM-004`
+- Akun yang tidak terkunci menghasilkan `ERR-ADM-005`
+- Percobaan keempat dalam 24 jam ditolak dengan `ERR-ADM-006` beserta `retry_after`
+- Akun yang disuspensi tetap tidak dapat login setelah kuncinya dibuka
+- Pelaku dan alasannya tercatat, dan pengguna menerima pemberitahuan
 
 ---
 
@@ -958,8 +1034,8 @@ Otorisasi pemanggil mengikuti §5 Konvensi Platform; penanganan galat gRPC, peng
 | Route | Plugin | Consumer yang diizinkan |
 |---|---|---|
 | `POST /api/v1/auth/login` | `basic-auth` + `acl` | `corporate-portal-bff` |
-| `POST /api/v1/auth/admin/login` | `basic-auth` + `acl` | `bank-admin-bff` |
-| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh` | `basic-auth` dengan consumer `anonymous` | Kedua BFF; request tanpa kredensial (Mobile Approval) diteruskan sebagai anonim |
+| `POST /api/v1/auth/admin/login`, `POST /api/v1/auth/admin/password/forgot` | `basic-auth` + `acl` | `bank-admin-bff` |
+| `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/token/refresh`, `POST /api/v1/auth/setup/*`, `POST /api/v1/auth/password/reset` | `basic-auth` dengan consumer `anonymous` | Kedua BFF; request tanpa kredensial (Mobile Approval) diteruskan sebagai anonim |
 
 Auth Service membaca `X-Consumer-Username` hanya di route di atas. `POST /api/v1/auth/oauth/token` dan `POST /api/v1/auth/token/introspect` tidak memakai `basic-auth` Kong: kredensial di sana milik API client dan Kong sendiri, dan diverifikasi Auth Service (FR-TOKEN-008, §11.2).
 
@@ -1024,6 +1100,16 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 }
 ```
 
+**Response 200 — Penyiapan akun diperlukan** (`data`, FR-LOGIN-007):
+```json
+{
+  "authentication_result": "SETUP_REQUIRED",
+  "setup_token": "setup_4Kp9...",
+  "setup_expires_in": "1800",
+  "pending_steps": ["CHANGE_PASSWORD", "VERIFY_PHONE", "ENROLL_MFA"]
+}
+```
+
 **Response 200 — MFA diperlukan:**
 ```json
 {
@@ -1067,7 +1153,7 @@ Login sekarang terbagi ke **tiga endpoint terpisah**, satu per client pemanggil,
 
 Tidak ada field `company_code`. Bank Administrator tidak dimiliki korporasi mana pun, dan resolusi selalu terjadi di realm internal bank karena endpoint ini memang khusus untuk itu.
 
-**Response 200 — MFA tidak diperlukan / diperlukan:** sama seperti `/auth/login` di atas.
+**Response 200 — MFA diperlukan / penyiapan akun diperlukan:** sama seperti `/auth/login` di atas. `COMPLETED` tidak pernah dikembalikan endpoint ini, karena MFA selalu wajib (BR-003).
 **Response 200 (code: ERR-LOGIN-001):** Galat generik kredensial tidak valid.
 **Response 200 (code: ERR-LOGIN-003):** Akun terkunci. Hanya dikembalikan setelah kata sandi diverifikasi benar; menyertakan `lockout_type` dan `locked_until` di dalam `data`.
 **Response 429 (code: ERR-RATE-001):** Terkena rate limit.
@@ -1146,13 +1232,40 @@ Memicu pengiriman kode OTP yang sama via WhatsApp, sebagai alternatif kanal dari
 }
 ```
 
-**Response 200:** Respons sukses standar dengan `data` berisi access token penuh (sama seperti `/auth/login` dengan `authentication_result` `COMPLETED`) dan `aal: "AAL2"`.
+**Response 200:** Respons sukses standar dengan `data` berisi access token penuh (sama seperti `/auth/login` dengan `authentication_result` `COMPLETED`) dan `aal: "AAL2"`. Bila kata sandi masih harus diganti, `data` berisi `SETUP_REQUIRED` seperti pada `/auth/login`, dengan `pending_steps` `["CHANGE_PASSWORD"]` (FR-LOGIN-007).
 **Response 200 (code: ERR-MFA-001):** Kode MFA tidak valid.
 **Response 200 (code: ERR-MFA-002):** Kode MFA sudah pernah dipakai.
 **Response 200 (code: ERR-LOGIN-004):** MFA session token tidak valid, atau dikirim oleh client yang berbeda dari client saat login.
 **Response 200 (code: ERR-MFA-004):** MFA session sudah kedaluwarsa.
 
 **Verifikasi caller:** identitas client disimpan di state sesi MFA saat login dan dicocokkan sebelum kode diperiksa. Request anonim (Mobile Approval) untuk sesi MFA portal web, atau request BFF untuk sesi MFA milik client lain, ditolak dengan `ERR-LOGIN-004` tanpa memeriksa kode maupun mengubah state sesi MFA; kejadiannya dicatat di log keamanan.
+
+### Penyiapan Akun: /api/v1/auth/setup/*
+
+Dipakai setelah respons `SETUP_REQUIRED` (FR-LOGIN-007). Setiap request membawa `setup_token` di body; BFF juga mengirim kredensial client-nya seperti pada `/mfa/verify`. Kecuali `/setup/complete` dan yang disebutkan lain, respons sukses berisi `pending_steps` yang tersisa.
+
+| Endpoint | Request (selain `setup_token`) | Isi `data` tambahan | Galat khusus |
+|---|---|---|---|
+| `POST /api/v1/auth/setup/password` | `new_password` | — | `ERR-PWD-001..009` |
+| `POST /api/v1/auth/setup/phone/send` | — | `masked_phone` | `ERR-CONTACT-003` (`retry_after`) |
+| `POST /api/v1/auth/setup/phone/verify` | `code` | — | `ERR-CONTACT-001`, `ERR-CONTACT-002`, `ERR-CONTACT-004` |
+| `POST /api/v1/auth/setup/mfa/enroll` | `factor_type` (`TOTP` atau `SMS_OTP`) | TOTP: `enrollment_id`, `otpauth_uri`, `qr_code_data_url`, `expires_in` | — |
+| `POST /api/v1/auth/setup/mfa/confirm` | `enrollment_id`, `code` | `factor_id`, `recovery_codes` (larik berisi 10) | `ERR-MFA-001` |
+| `POST /api/v1/auth/setup/complete` | — | Sama dengan login `COMPLETED` | `ERR-SETUP-002` bila masih ada langkah |
+
+| Kode | Arti |
+|---|---|
+| `ERR-SETUP-001` | `setup_token` tidak sah, kedaluwarsa, sudah selesai, atau dikirim client lain; pengguna mengulang login |
+| `ERR-SETUP-002` | Langkah tidak sesuai urutan atau masih ada yang tersisa; `data.pending_steps` berisi langkah yang belum selesai |
+
+Kedua kode berlaku di seluruh endpoint di atas dan memakai HTTP 200.
+
+- **Kata sandi:** kata sandi lama tidak diminta lagi karena baru saja diverifikasi. Sesi lain milik identitas dicabut dan `PasswordChanged` dipancarkan dengan `change_type` `FORCED`.
+- **Ponsel:** kode dibuat, dikirim, dan diperiksa Identity (`SendPhoneVerification`, `VerifyPhone`); kode `ERR-CONTACT-*` diteruskan apa adanya.
+- **`SMS_OTP`:** langsung aktif saat `/setup/mfa/enroll`, karena kepemilikan ponselnya baru dibuktikan pada langkah sebelumnya. Kanal SMS atau WhatsApp dipilih setiap kali login. Faktor ini tidak memerlukan `/setup/mfa/confirm`.
+- **`TOTP`:** aktif setelah `/setup/mfa/confirm`. Recovery code hanya ditampilkan sekali.
+- **FIDO2:** tidak tersedia di alur ini; didaftarkan dari pengaturan keamanan setelah login.
+- **Pemeriksaan client:** `setup_token` dari client yang berbeda ditolak tanpa mengubah state dan dicatat di log keamanan.
 
 ### POST /api/v1/auth/logout
 
@@ -1258,10 +1371,16 @@ Mencabut perangkat dan seluruh sesi terkait. Mengembalikan respons sukses standa
 **Request:** `{ "company_code": "ACME01", "username": "john.smith" }`
 **Response:** Selalu 200 dengan respons sukses standar dan `data` `{}` — termasuk ketika `company_code` tidak dikenal (mencegah enumerasi akun). Pesan generik ada di `detail`.
 
+### POST /api/v1/auth/admin/password/forgot
+**Request:** `{ "username": "rina.bank" }`. Body yang memuat `company_code` ditolak dengan 400, seperti pada `/auth/admin/login`.
+**Response:** Sama seperti `/auth/password/forgot`, ada atau tidaknya akun.
+
+**Verifikasi caller:** Hanya menerima kredensial client `bank-admin-bff` yang diverifikasi Kong (§10.5.4).
+
 ### POST /api/v1/auth/password/reset
 **Request:** `{ "reset_token": "...", "new_password": "..." }`
 **Response 200:** Respons sukses standar dengan `data` `{}`.
-**Response 200 (code: ERR-PWD-011/012/013):** Reset token tidak valid, sudah dipakai, atau kedaluwarsa.
+**Response 200 (code: ERR-PWD-011/012/013):** Reset token tidak valid (termasuk bila realm-nya tidak cocok dengan pemanggil), sudah dipakai, atau kedaluwarsa.
 **Response 200 (code: ERR-PWD-001..009):** Kata sandi baru melanggar kebijakan.
 
 ## 11.6 API Sesi
@@ -1272,8 +1391,7 @@ Menampilkan daftar sesi aktif beserta nama perangkat, timestamp, IP, dan AAL.
 ### DELETE /api/v1/auth/sessions/{session_id}
 Mencabut sesi tertentu (tidak dapat mencabut sesi saat ini melalui endpoint ini).
 
-### DELETE /api/v1/auth/sessions (Khusus Admin)
-Force logout: mencabut seluruh sesi untuk identity_id tertentu.
+Logout paksa oleh Bank Administrator ada di §11.8.
 
 ## 11.7 API Client Credentials
 
@@ -1292,6 +1410,57 @@ Dari BFF Corporate Portal, oleh admin korporasi pemilik client; token wajib AAL2
 **Response 200 (code: ERR-CLIENT-003):** Client tidak ditemukan di korporasi pemanggil atau tidak aktif.
 **Response 200 (code: ERR-CLIENT-004):** Diperlukan MFA (AAL2).
 **Response 200 (code: ERR-CLIENT-005):** Tidak berwenang (ditolak Authority).
+
+## 11.8 API Keamanan Akun (Bank Administrator)
+
+Seluruh path berawalan `/api/v1/auth/admin/users/{identity_id}` dan hanya menerima token ber-`aud` Bank Administration Portal. Aturannya ada di FR-LOGIN-008.
+
+| Method dan path | Fungsi | Izin | Galat khusus |
+|---|---|---|---|
+| `GET /security` | Status keamanan akun | `auth.admin.read` | `ERR-ADM-001` |
+| `DELETE /sessions` | Logout paksa. Query wajib: `reason` | `auth.session.revoke` | `ERR-ADM-001`, `ERR-ADM-003`, `ERR-ADM-004` |
+| `POST /force-password-change` | Wajib ganti kata sandi pada login berikutnya. Body: `reason` | `auth.password.force_change` | `ERR-ADM-001`, `ERR-ADM-003`, `ERR-ADM-004` |
+| `POST /unlock` | Membuka kunci. Body: `reason` | `auth.account.unlock` | `ERR-ADM-001`, `ERR-ADM-003..006` |
+
+`ERR-ADM-002`, `ERR-ADM-007`, dan `ERR-REQUEST-*` berlaku untuk semuanya. Seluruh kode memakai HTTP 200.
+
+| Kode | Arti |
+|---|---|
+| `ERR-ADM-001` | Pengguna tidak ditemukan, belum memiliki kredensial, atau berupa API client |
+| `ERR-ADM-002` | Tidak berwenang |
+| `ERR-ADM-003` | Diperlukan MFA (AAL2) |
+| `ERR-ADM-004` | Tidak dapat dilakukan pada akun sendiri |
+| `ERR-ADM-005` | Akun tidak sedang terkunci |
+| `ERR-ADM-006` | Batas buka kunci terlampaui; `data.retry_after` dalam detik |
+| `ERR-ADM-007` | Pemeriksaan izin atau pengguna tidak tersedia; coba lagi |
+
+### GET /api/v1/auth/admin/users/{identity_id}/security
+**Response 200 (`data`):**
+```json
+{
+  "identity_id": "5b1e0c1a-0001-4c1e-9a10-000000000001",
+  "lockout_type": "PERMANENT",
+  "locked_at": "2027-01-02T02:10:00Z",
+  "locked_until": "",
+  "password_expires_at": "2027-04-01T00:00:00Z",
+  "force_password_change": "false",
+  "mfa_factor_types": ["TOTP"],
+  "active_session_count": "0"
+}
+```
+`lockout_type` berisi `TEMPORARY`, `PERMANENT`, atau string kosong bila tidak terkunci.
+
+### DELETE /api/v1/auth/admin/users/{identity_id}/sessions
+`reason` dikirim sebagai query agar tidak bergantung pada body `DELETE`. Nilainya tidak ditulis ke log akses Kong maupun service.
+**Response 200:** `data` berisi `revoked_session_count`.
+
+### POST /api/v1/auth/admin/users/{identity_id}/force-password-change
+**Request:** `{ "reason": "Permintaan unit keamanan" }`
+**Response 200:** `data` berisi `force_password_change` (`"true"`).
+
+### POST /api/v1/auth/admin/users/{identity_id}/unlock
+**Request:** `{ "reason": "Pengguna menghubungi call center" }`
+**Response 200:** `data` berisi `previous_lockout_type`.
 
 ---
 
@@ -1528,6 +1697,7 @@ CREATE INDEX idx_login_attempts_outcome ON login_attempts(outcome, attempted_at 
 CREATE TABLE password_reset_tokens (
     id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     identity_id   UUID NOT NULL,
+    realm         VARCHAR(16) NOT NULL,      -- CORPORATE / BANK
     token_hash    VARCHAR(64) NOT NULL UNIQUE,
     is_used       BOOLEAN NOT NULL DEFAULT FALSE,
     expires_at    TIMESTAMPTZ NOT NULL,
@@ -1792,18 +1962,21 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
 
 **Makna Bisnis:** Penguncian kredensial suatu identitas telah dicabut — baik otomatis karena Temporary Lockout berakhir, maupun oleh administrator (command `UnlockAccount`). Principal dapat kembali melakukan autentikasi.
 **Produsen:** CredentialAggregate
-**Konsumen:** Audit, Fraud/Risk
+**Konsumen:** Audit, Fraud/Risk, Notification
 
 ```json
 {
   "identity_id": "identity_01H9XZ...",
   "unlocked_by": "identity_admin01...",
+  "unlock_source": "ADMIN",
+  "reason": "Pengguna menghubungi call center",
+  "approval_reference": null,
   "previous_lockout_type": "PERMANENT",
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
 
-`unlocked_by` bernilai null untuk pembukaan otomatis; `occurred_at` untuk pembukaan otomatis adalah nilai `locked_until` (momen kunci benar-benar berakhir), bukan waktu terdeteksinya. `lockout_history_count` tidak berubah oleh pembukaan kunci. `previous_lockout_type` memakai nilai dan pemetaan yang sama dengan `lockout_type` pada AccountLocked (§13.3).
+`unlock_source` berisi `AUTOMATIC`, `ADMIN`, atau `EMERGENCY` (FR-LOGIN-008). `unlocked_by` bernilai null untuk pembukaan otomatis dan darurat; `reason` bernilai null untuk pembukaan otomatis; `approval_reference` hanya terisi untuk pembukaan darurat. Notification hanya memberi tahu pengguna untuk `ADMIN` dan `EMERGENCY`. Untuk pembukaan otomatis, `occurred_at` adalah nilai `locked_until` (momen kunci benar-benar berakhir), bukan waktu terdeteksinya. `lockout_history_count` tidak berubah oleh pembukaan kunci. `previous_lockout_type` memakai nilai dan pemetaan yang sama dengan `lockout_type` pada AccountLocked (§13.3).
 
 ## 13.16 AdminInitiatedPasswordReset
 
@@ -1815,6 +1988,7 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
 {
   "identity_id": "identity_01H9XZ...",
   "initiated_by": "identity_admin01...",
+  "reason": "Permintaan unit keamanan",
   "occurred_at": "2026-06-30T12:00:00Z"
 }
 ```
@@ -1855,6 +2029,22 @@ Untuk `USER_INITIATED`, kedua field dihilangkan. `changed_by` tetap berisi ident
 
 Lihat FR-SESSION-007. Envelope dan payload mengikuti PRD Identity §13. Alasan pencabutan sesi bertambah: `IDENTITY_SUSPENDED`, `IDENTITY_DEACTIVATED`, `CORPORATE_SUSPENDED` (§13.5). `force_reason` bertambah: `INITIAL` (§13.6).
 
+## 13.20 AdminForceLogout
+
+**Makna Bisnis:** Bank Administrator mengakhiri seluruh sesi satu identitas (FR-LOGIN-008). Dipancarkan satu kali per tindakan, di samping `SessionRevoked` untuk setiap sesi. Tidak dipancarkan bila tidak ada sesi aktif.
+**Produsen:** AuthenticationSession
+**Konsumen:** Audit, Notification
+
+```json
+{
+  "identity_id": "identity_01H9XZ...",
+  "initiated_by": "identity_admin01...",
+  "reason": "Perangkat pengguna hilang",
+  "revoked_session_count": 2,
+  "occurred_at": "2027-01-02T03:00:00Z"
+}
+```
+
 ---
 
 # 14. State Machine
@@ -1874,6 +2064,12 @@ stateDiagram-v2
     MFAChallengeIssued --> MFASessionExpired : Jendela tantangan habis (10 menit)
 
     VerifyingMFA --> AuthenticationComplete : Kode MFA valid
+    VerifyingCredentials --> SetupRequired : Kredensial valid & akun belum siap
+    VerifyingMFA --> SetupRequired : Kode MFA valid & kata sandi wajib diganti
+    SetupRequired --> SetupRequired : Satu langkah selesai
+    SetupRequired --> AuthenticationComplete : Semua langkah selesai
+    SetupRequired --> SetupExpired : 30 menit berlalu
+    SetupExpired --> [*] : setup_token dibuang; pengguna mengulang login
     VerifyingMFA --> MFAFailed : Kode MFA tidak valid
     VerifyingMFA --> MFASessionExpired : Jendela tantangan habis
 
@@ -1947,8 +2143,10 @@ stateDiagram-v2
 
     Active --> Active : Pengguna mengubah kata sandi secara sukarela
     Active --> ResetRequested : Alur lupa kata sandi dimulai
+    Expired --> ResetRequested : Alur lupa kata sandi dimulai
     ResetRequested --> Active : Token reset berhasil digunakan
-    ResetRequested --> Expired : Token reset kedaluwarsa
+    ResetRequested --> Active : Token kedaluwarsa & kata sandi masih berlaku
+    ResetRequested --> Expired : Token kedaluwarsa & password_expires_at sudah terlewati
 
     Active --> LockedOut : Lockout kredensial terpicu
     LockedOut --> Active : Lockout dicabut (otomatis atau oleh admin)
@@ -2197,6 +2395,8 @@ sequenceDiagram
     AP-->>U: 200 "Jika akun tersebut ada, tautan reset telah dikirim"
 ```
 
+**Catatan:** Untuk Bank Administrator, BFF Laravel memanggil `/auth/admin/password/forgot {username}` dan identitas dicari dengan `realm = BANK`. Langkah lainnya sama.
+
 ## 15.6 Reset Kata Sandi
 
 ```mermaid
@@ -2212,7 +2412,7 @@ sequenceDiagram
     AP->>AS: Teruskan permintaan
     AS->>AS: Hash token yang dikirim (SHA-256)
     AS->>CR: Cari token reset berdasarkan hash
-    alt Token tidak valid/kedaluwarsa/terpakai
+    alt Token tidak valid/kedaluwarsa/terpakai/realm tidak cocok
         AS-->>AP: 200 (ERR-PWD-011)
         AP-->>U: 200 (ERR-PWD-011)
     else Token valid
@@ -2221,7 +2421,7 @@ sequenceDiagram
             AS-->>AP: 200 (ERR-PWD-001..009)
             AP-->>U: 200 (ERR-PWD-001..009)
         else Kebijakan terpenuhi
-            AS->>CR: Perbarui hash kata sandi, tandai token terpakai, tambahkan yang lama ke riwayat
+            AS->>CR: Perbarui hash kata sandi & masa berlaku, hapus force_password_change, tandai token terpakai, tambahkan yang lama ke riwayat
             AS->>SD: Cabut seluruh sesi untuk identitas
             AS->>KB: Publikasikan PasswordResetCompleted + SessionRevoked (outbox)
             AS-->>AP: 200 (00)
@@ -2302,13 +2502,18 @@ sequenceDiagram
     participant A as Admin
     participant AP as API Gateway
     participant AS as Auth Service
+    participant ID as Identity
+    participant AZ as Authority
     participant SD as Session DB
     participant RD as Redis
     participant KB as Kafka
     participant NF as Notification Context
 
-    A->>AP: DELETE /auth/sessions {identity_id} [Bearer Admin AT]
-    AP->>AS: Teruskan (peran admin telah diverifikasi)
+    A->>AP: DELETE /auth/admin/users/{identity_id}/sessions?reason=... [Bearer Admin AT]
+    AP->>AS: Teruskan dengan X-Authenticated-User
+    AS->>AS: Periksa aud, AAL2, dan bukan akun sendiri
+    AS->>ID: ValidateIdentities (gRPC)
+    AS->>AZ: CheckPermission auth.session.revoke (gRPC)
     AS->>SD: Muat seluruh sesi ACTIVE untuk identity_id
     loop Untuk setiap sesi aktif
         AS->>SD: Cabut sesi (ADMIN_FORCE_LOGOUT)
@@ -2321,6 +2526,46 @@ sequenceDiagram
     AS-->>AP: 200 (00)
     AP-->>A: 200 (00)
 ```
+
+## 15.10 Penyiapan Akun pada Login Pertama
+
+```mermaid
+sequenceDiagram
+    participant U as Pengguna
+    participant BFF as BFF Portal Web (Next.js / Laravel)
+    participant AS as Auth Service
+    participant RD as Redis
+    participant ID as Identity
+    participant KB as Kafka
+
+    U->>BFF: Login dengan kata sandi awal
+    BFF->>AS: POST /auth/login atau /auth/admin/login
+    AS->>RD: Simpan state penyiapan + identitas client (TTL=30 menit)
+    AS-->>BFF: 200 {SETUP_REQUIRED, setup_token, pending_steps}
+    U->>BFF: Kata sandi baru
+    BFF->>AS: POST /auth/setup/password
+    AS->>KB: Publikasikan PasswordChanged (outbox)
+    BFF->>AS: POST /auth/setup/phone/send
+    AS->>ID: SendPhoneVerification (gRPC)
+    ID-->>U: Kode lewat Notification
+    U->>BFF: Kode ponsel
+    BFF->>AS: POST /auth/setup/phone/verify
+    AS->>ID: VerifyPhone (gRPC)
+    ID-->>AS: VERIFIED
+    BFF->>AS: POST /auth/setup/mfa/enroll {TOTP}
+    AS-->>BFF: otpauth_uri, qr_code_data_url
+    U->>BFF: Kode TOTP
+    BFF->>AS: POST /auth/setup/mfa/confirm
+    AS-->>BFF: recovery_codes
+    BFF->>AS: POST /auth/setup/complete
+    AS->>ID: ResolveIdentity (status masih ACTIVE)
+    AS->>RD: Hapus state penyiapan
+    AS->>KB: Publikasikan LoginSucceeded (AAL2), SessionCreated (outbox)
+    AS-->>BFF: 200 {COMPLETED, access_token, refresh_token}
+    BFF-->>U: Cookie sesi baru
+```
+
+**Catatan:** Kong dihilangkan agar ringkas. Mobile Approval menjalankan alur yang sama langsung lewat API Gateway, lalu melanjutkan ke onboarding app lock.
 
 ---
 
@@ -2407,7 +2652,7 @@ Kedua portal web memakai pola BFF: server Next.js untuk Corporate Portal dan Lar
 - **BFF:** menyimpan Access Token dan Refresh Token di session store sisi server (Redis) dengan kunci session ID tersebut. Token tidak boleh muncul di `localStorage`, `sessionStorage`, props client component, atau response apa pun ke peramban.
 
 **Aturan sesi (kedua BFF):**
-1. Cookie hanya ditulis saat login (setelah MFA, bila diwajibkan) dan dihapus saat logout. Session ID baru selalu dibuat saat login. Di Next.js, keduanya dilakukan di Route Handler atau Server Action, karena Server Component tidak dapat menulis cookie saat render.
+1. Cookie sesi hanya ditulis saat login selesai (setelah MFA dan penyiapan akun, bila diwajibkan) dan dihapus saat logout. `mfa_session_token` dan `setup_token` disimpan di sisi server; selama menunggu, peramban hanya memegang cookie pra-login terpisah berumur pendek dengan atribut yang sama. Session ID baru selalu dibuat saat login. Di Next.js, keduanya dilakukan di Route Handler atau Server Action, karena Server Component tidak dapat menulis cookie saat render.
 2. Refresh token hanya memperbarui session store; cookie tidak berubah, sehingga refresh boleh terjadi saat render.
 3. Refresh diserialkan per sesi dengan distributed lock, dan sesi dibaca ulang setelah lock diperoleh. Tanpa ini, request paralel dapat memicu deteksi penggunaan ulang (FR-TOKEN-004).
 4. Umur cookie dan sesi yang tersimpan tidak pernah melewati `absolute_expires_at` sesi (FR-SESSION-002).
@@ -2431,7 +2676,8 @@ Kedua portal web memakai pola BFF: server Next.js untuk Corporate Portal dan Lar
 | Endpoint login | 5 percobaan | 15 menit | Identitas + IP |
 | Endpoint login | 20 percobaan | 15 menit | `company_code` + IP (penyisiran username) |
 | Pengiriman ulang OTP | 3 pengiriman | 10 menit | Identitas |
-| Reset kata sandi | 3 permintaan | 60 menit | `company_code` + `username` (di-hash) |
+| Buka kunci oleh admin | 3 tindakan | 24 jam | Identitas yang dibuka |
+| Reset kata sandi | 3 permintaan | 60 menit | `company_code` + `username` (di-hash); realm bank memakai `BANK` + `username` |
 | Introspeksi token | 1000 permintaan | 1 menit | client_id resource server |
 
 Penghitung sliding window berbasis Redis. Mengembalikan `429 Too Many Requests` dengan header `Retry-After`.
@@ -2444,7 +2690,7 @@ Penghitung sliding window berbasis Redis. Mengembalikan `429 Too Many Requests` 
 3. **Auth Service:** membaca `X-Client-IP` yang diteruskan Kong (port REST hanya menerima Kong, §10.5.4). Entri pertama `X-Forwarded-For` tidak pernah dipakai, karena dapat dipalsukan pengguna.
 4. **Header tidak ada atau tidak valid:** request ditolak dengan `ERR-SYSTEM-001` dan di-alert. Tidak ada fallback ke IP koneksi, karena seluruh pengguna portal akan berbagi satu batas.
 5. **Kong:** cara Kong mengenali BFF bergantung pada jenis endpoint:
-   - **Endpoint tanpa token** (login, verifikasi MFA, refresh): BFF dikenali dari consumer `basic-auth` (§10.5.4). Untuk consumer BFF, Kong meneruskan `X-Client-IP` dan memakainya sebagai kunci rate limit; untuk request anonim, Kong mengisinya dengan IP koneksi. Login portal web juga melewati Kong, sehingga batas 100 permintaan/menit berlaku di satu tempat.
+   - **Endpoint tanpa token** (login, verifikasi MFA, penyiapan akun, refresh): BFF dikenali dari consumer `basic-auth` (§10.5.4). Untuk consumer BFF, Kong meneruskan `X-Client-IP` dan memakainya sebagai kunci rate limit; untuk request anonim, Kong mengisinya dengan IP koneksi. Login portal web juga melewati Kong, sehingga batas 100 permintaan/menit berlaku di satu tempat.
    - **Endpoint ber-Access Token:** BFF tidak mengirim kredensial Basic. `X-Client-IP` dipercaya hanya bila `aud` token adalah portal web, karena token itu hanya dipegang server BFF; selain itu (Mobile Approval, API client) Kong mengisinya dengan IP koneksi. Rate limit dihitung per pengguna (`identity_id`), bukan per IP.
    - **Risiko diterima:** pemegang token portal yang bocor dapat memalsukan `X-Client-IP`. Kebocoran token itu sendiri sudah insiden yang lebih besar.
 6. **Audit:** IP pengguna dan identitas pemanggil (`client_id` BFF) dicatat bersama.
@@ -2716,6 +2962,9 @@ Service backend mandiri, setingkat dengan Modul Autentikasi, yang mengonsumsi `W
 |---|---|---|---|
 | 1.0.0 | 2026-06-30 | Platform Architecture Team | Draf awal |
 | 1.1.0 | 2026-12-26 | Platform Architecture Team | Menetapkan security key (FIDO2) sebagai faktor premium berlisensi; menyebut `GetMfaPolicy`, `GetRoles`, dan `CheckPermission`; nama izin penerbitan secret menjadi `auth.client_secret.issue` |
+| 1.2.0 | 2027-01-02 | Platform Architecture Team | Penyiapan akun sebelum token terbit (FR-LOGIN-007, `/auth/setup/*`, `SETUP_REQUIRED`) untuk ganti kata sandi wajib, verifikasi ponsel, dan pendaftaran MFA |
+| 1.3.0 | 2027-01-02 | Platform Architecture Team | Lupa kata sandi untuk Bank Administrator (`/auth/admin/password/forgot`); token reset terikat realm; reset memperbarui masa berlaku dan menghapus `force_password_change`; token reset yang kedaluwarsa tidak lagi mengubah status kata sandi |
+| 1.4.0 | 2027-01-02 | Platform Architecture Team | Tindakan keamanan akun oleh Bank Administrator (FR-LOGIN-008, §11.8): logout paksa, paksa ganti kata sandi, dan buka kunci; perintah darurat `unlock-bank-admin`; `AdminForceLogout` didefinisikan; `DELETE /auth/sessions` versi admin digantikan |
 
 **Peninjauan Diperlukan Dari:** Security Architecture, Platform Engineering, Compliance, QA Lead, Mobile Engineering Lead
 
